@@ -90,18 +90,18 @@ shaders were dropped (the two `vfx_triangleClip` ones the wave-wide form cannot 
 against 6 in runs without the switch: the water light shaders ran. So the two light-atlas
 programs are the cause, as upstream found; one run, so not certain.
 
-**But the picture got worse** (seen in trial 2): water showed **black patches**, was not
-smooth, and had many rough edges. Particles and tyre tracks were not looked at. So the
+**But the picture got worse** (seen in trial 2): water showed **black patches** and was
+not smooth. (Rough edges were reported at first, then withdrawn: there were none.)
+Particles and tyre tracks were not looked at. So the
 switch is not taken as it stands (correct before fast), even without the device loss.
 Suspects: the five `water_shading:CS_TransmissionVolumetrics*` programs, dropped before
 and running now, either translated wrong or reading views the host cannot see (L1); the
-rough edges possibly the four `sr_denoising:CS_TemporalResolve*` programs the switch
-re-translates, if they were not there before the switch. Each to be told apart by a run
-leaving that group out.
+the four `sr_denoising:CS_TemporalResolve*` programs the switch re-translates showed no
+problem in trial 2.
 
 **B1 trial 3 (2026-11-26): held; the patches went, the colour too.** Excepted (keep
 their forms without the switch, `VICTORY_WAVE_WIDE_EXCEPT`): the two light-atlas
-programs and the four `sr_denoising:CS_TemporalResolve*`; left out
+programs and the four `sr_denoising:CS_TemporalResolve*` (needlessly, it turned out); left out
 (`VICTORY_SKIP_PIPELINES`): the five water transmission programs, which is how they are
 without the switch. 2.5 min, no device loss, the same 2 dropped. Seen: **no black patches**
 on the water (so the water transmission programs' wave-wide forms caused them), but **the

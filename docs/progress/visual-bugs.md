@@ -14,7 +14,7 @@ each). A capture can be run again with `victory replay` to check a fix on the sa
 | V3 | Textures blurry or late | Free roam, driving | capture-3 | L6 (video memory full); prefetch held back under memory pressure (pagefile since raised) | recheck after pagefile change |
 | V4 | Objects missing for a frame | Free roam | none | L2 (descriptor slots run out) | open |
 | V5 | Water and underwater light | Boat mission | capture-1, capture-2 | S1 (three water transmission programs dropped) | open; needs a look at what is missing |
-| V7 | Water with black patches in screen tiles; rough edges | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trials 2 and 4) only | capture-4 | patches: tiles `water_shading:CS_TransmissionVolumetrics_Tiled`'s wave-wide form does not write (traced, below); edges: the temporal resolve programs | open; the switch stays off |
+| V7 | Water with black patches in screen tiles | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trials 2 and 4) only | capture-4 | tiles `water_shading:CS_TransmissionVolumetrics_Tiled`'s wave-wide form does not write (traced, below) | open; the switch stays off for it |
 | V8 | Water without colour, underwater fully black (without the switch underwater has colour and visibility) | `VICTORY_WAVE_WIDE=1` with exceptions (B1 trial 3) | none | **the four `scattering_transmittance_system` programs and `water_interaction_foam:CS_DisturbersContribution` in their wave-wide forms**: with them on their old forms (B1 trial 4) the colour and underwater visibility came back | cause found; they stay on their old forms |
 | V6 | Trees, plants and far buildings flicker | Outdoors (README, upstream machine) | none | unknown | not yet seen here; watch for it |
 
