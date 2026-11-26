@@ -14,7 +14,8 @@ shaders that pick them by index. Probably the largest correctness gap on NVIDIA.
 **Runtime notes** in `docs/runtime-pipelines-and-lists.md`. **A3 census:** the whole
 heap holds only 150,000-212,000 distinct real views (the title repeats them across
 ~674,000 slots); ~50,000 exist only past the host's share. A remapping would fit them.
-466,000 slots hold bytes the runtime did not write, not understood yet.
+466,000 slots hold bytes the runtime did not write: sampled, they are the free list of
+the title's descriptor allocator (each holds "next free slot = this + 1"), not views.
 
 ## 2026-11-26 (evening)
 

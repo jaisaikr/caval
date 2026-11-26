@@ -323,6 +323,59 @@ fn past_host_heap(start: u64, step: u64, mirrored: u32, count: u32) {
     *last = Some((Instant::now(), counts));
 }
 
+/// `VICTORY_HEAP_SAMPLE=<dir>` (diagnostics): once the title's view heap holds
+/// 100,000 slots whose bytes are not a record of ours (the census's "other",
+/// shown as no view on the host), saves an evenly spaced sample of up to 4,096
+/// of them, the whole slot each, to `<dir>/heap-other.bin`: a header
+/// (`u32` step, `u32` count, `u32` slots in the heap), then per slot a `u32`
+/// index and `step` bytes. Done once a run. Game-derived data: the folder must
+/// be outside the repository.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn sample_other(start: u64, step: u64, count: u32, others: u32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if others < 100_000 || DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("VICTORY_HEAP_SAMPLE").map(std::path::PathBuf::from) else {
+        return;
+    };
+    DONE.store(true, Ordering::Relaxed);
+    if let Err(e) = victory_core::ensure_outside_repo(&dir) {
+        tracing::warn!(%e, "VICTORY_HEAP_SAMPLE refused");
+        return;
+    }
+    let every = (others / 4096).max(1);
+    let mut out = Vec::new();
+    for word in [step as u32, 0, count] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    let (mut seen, mut kept) = (0u32, 0u32);
+    for index in 0..count {
+        let at = start + u64::from(index) * step;
+        // SAFETY: a slot of a live title heap (the caller holds the heap list).
+        let first = unsafe { (at as *const [u32; 3]).read_unaligned() };
+        if first == [0; 3] || first[0] == VIEW_TAG {
+            continue;
+        }
+        seen += 1;
+        if seen % every != 0 || kept == 4096 {
+            continue;
+        }
+        kept += 1;
+        out.extend_from_slice(&index.to_le_bytes());
+        // SAFETY: as above; the slot is `step` bytes.
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(at as *const u8, step as usize) });
+    }
+    out[4..8].copy_from_slice(&kept.to_le_bytes());
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("heap-other.bin");
+    match std::fs::write(&file, &out) {
+        Ok(()) => tracing::warn!(slots = kept, step, file = %file.display(), "heap sample of slots that are not our records saved"),
+        Err(e) => tracing::warn!(%e, "VICTORY_HEAP_SAMPLE: not written"),
+    }
+}
+
 /// Diagnostics, with [`past_host_heap`] (every 30 s at most): what the
 /// title's view slots hold, by kind, below the host's share (`..mirrored`)
 /// and past it; how many distinct records hold a real view in the whole heap
@@ -369,6 +422,7 @@ fn census(start: u64, step: u64, mirrored: u32, count: u32) {
             real[side].insert([record[1], record[2]]);
         }
     }
+    sample_other(start, step, count, tally[0][1] + tally[1][1]);
     let line = |t: &[u32; 11]| {
         KINDS.iter().zip(t).filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
     };
