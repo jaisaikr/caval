@@ -21,6 +21,15 @@ Wave size: 64 lanes, as far as the code shows; see the graphics section. From th
 programs are 64 lanes wide where it shows (19 programs, none 32; 42 do not show).
 Graphics: see below.
 
+## Names
+
+The FSR upscaler logs, through the title, `FFX FSR4 ACO: DeserializeComputePipelineStateX
+FAILED hr=0x80004001 for 'FFX_FSR4_PASS_21' -- falling back to NewBE` for each of its
+passes. `0x80004001` is the `E_NOTIMPL` the two methods return, so the console names one
+of them **`DeserializeComputePipelineStateX`**: `0x218`, which takes compute pipelines
+(**guess**: which slot was failing is not in the line). `0x1c8` is then presumably its
+graphics counterpart.
+
 ## 0x218: compute
 
 Description, 12 words of 8 bytes (**seen**):

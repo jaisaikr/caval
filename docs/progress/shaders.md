@@ -67,8 +67,26 @@ two `vfx_triangleClip` ones.
 both host waves, with two group barriers per branch. 20 of the 26 translate and pass the
 validator with it; the 6 others fail with "wave-wide branches in a thread group of several
 console waves is not supported". Not tried in the game on this machine: the code notes it
-lost the device upstream on two particle programs (`emit/mod.rs`, runs 121-124). Next:
-try it in a run, one family at a time, watching for a device loss.
+lost the device upstream on two particle programs (`emit/mod.rs`, runs 121-124).
+
+**B1 trial 1 (2026-11-26): device lost.** Over all 2,682 compute programs in
+`shaders.rpf` (offline, `translate --list` with and without the switch), the switch
+**adds 22** (the families above, plus `GpuParticleUpdate` and one `sr_tracing` pass) and
+**re-translates 35** that today get an approximate 32-lane form (each half-wave giving its
+own results) into the exact wave-wide one: shadow masks 6, indirect diffuse lighting 4,
+lens flares 4, scattering 4, denoising 4, light probes 3, tiled lighting 2, and
+`ptx_prerender:ptfx_CS_lightAtlas_Sprite` (`2561af9577c47289`) and `_Trail`
+(`c06aa62112ffba4c`), **the two programs `emit/mod.rs` names as losing the device
+upstream**. In the game (diagnostics build, `VICTORY_D3D12_DRED=light`) the device was
+lost ~80 s in: one list stopped at command 13 of 26 with all before it done, and the
+submission waited 10.4 s. A program that never finishes, as group barriers inside
+branches can when lanes disagree. Which program is not known: light breadcrumbs name list
+positions, not pipelines.
+
+Next: the same run with the two light-atlas programs left out
+(`VICTORY_SKIP_PIPELINES=2561af9577c47289,c06aa62112ffba4c`, diagnostics). If it holds,
+they are the cause and the switch can be narrowed to leave them on their current form.
+If not, halve the other 55 the same way.
 
 ## Closed
 
