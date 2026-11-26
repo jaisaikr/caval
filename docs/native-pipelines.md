@@ -217,10 +217,40 @@ bindings. The console's driver fills each shader's table (the 0x41 entries' offs
 the root signature **bound when the pipeline is used**, it seems. This cannot be checked
 from dumps: these pipelines fail to be created today, so the title never binds them.
 
-**To check it:** let the two methods succeed with a pipeline object that keeps its
-description and draws nothing (draws without a host pipeline are already dropped), and
-log, each time the title binds one, the root signature bound with it. Every pipeline's
-entries should then fit that root signature.
+**Checked, and wrong** (fourth dump, below).
+
+### Fourth dump: the root signatures bound with each pipeline
+
+`pipeline-dump-4`: the two methods succeed with a pipeline that draws nothing
+(`pipeline::hand_out_native`), and each pairing of such a pipeline with the root
+signature bound on its list is written to `bound.txt` (`pipeline::native`). In a few
+minutes: 1,645 pipelines bound, 2,941 pairings, 134 root signatures; 1,181 pipelines
+always with the same root signature, 104 with six or more.
+
+Of the dumped pipelines that were bound in that run (28):
+
+| Pipelines | Root signatures bound with them |
+|---|---|
+| 2 | every one fits every entry |
+| 5 | some fit every entry |
+| 21 | none fits every entry |
+
+The title binds them with the same tiny root signatures that sit in their descriptions
+(`3820771e5d3abcbb`, `178be3dd624a4978`, `a24df02949e643dc`). So no root signature holds
+the registers.
+
+**Reading now:** the bindings are positional. A shader reads one descriptor table, whose
+address is in its first user SGPR, at the offsets its tag-0x41 entries give (dwords: 8 per
+texture or UAV, 4 per buffer), which is what all 68 compute programs' code does
+(**checked**, above). The title fills that table in that order and binds it as root
+parameter 0; the root signature only has to declare a table. The `id`s are the shader's
+source registers, labels only: they match a root signature only where both were made from
+the same source (the 55 exact fits). A translation needs the offsets, sizes and kinds,
+not the registers.
+
+Side effect seen: with these pipelines accepted, the picture went black (the game kept
+running, 4 fps): the title draws with them where it fell back to others when creation
+failed. The switch is for diagnostics only.
 
 The pixel stage of `1c8-00036` also shows two entry kinds not seen before: a tag-0x41
 entry of subtype `0x0002` with id 500 (`0x1f4`) and flags `0x10904` (root constants?
@@ -232,8 +262,9 @@ class 3, the D3D12 number for samplers.
 - Graphics: the vertex output to pixel input links, the input layout's fields, depth,
   rasterizer and render target state in block A, and the mesh shader's metadata.
 - Header word 0x08 and the 0x42 entries' third byte.
-- Which root signature each pipeline is used with: not the one in word 0 (it fits 55 of
-  264). Likely the one bound at use; to be checked as described above.
+- Whether root parameter 0 always holds the table, and what the `0x401` entry's words
+  (`3`, `0x000b0004`) and the subtype `0x0002` entries (root constants?) say about the
+  user data.
 
 ## How to look again
 
@@ -253,3 +284,4 @@ Dumps taken so far (all of 2026-11-26, under `%LOCALAPPDATA%\VIctory`):
 | `pipeline-dump` | first 64 of each method | none |
 | `pipeline-dump-2` | first 64, every 256th, every graphics call with a mesh shader (64 each) | 20, those in word 0 |
 | `pipeline-dump-3` | as `-2` | 105, every one created |
+| `pipeline-dump-4` | as `-2`, with the pipelines accepted; `bound.txt` | 134 |
