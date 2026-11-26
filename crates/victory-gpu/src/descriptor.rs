@@ -318,8 +318,73 @@ fn past_host_heap(start: u64, step: u64, mirrored: u32, count: u32) {
             highest_holding_one = highest,
             "title view slots without a host counterpart"
         );
+        census(start, step, mirrored, count);
     }
     *last = Some((Instant::now(), counts));
+}
+
+/// Diagnostics, with [`past_host_heap`] (every 30 s at most): what the
+/// title's view slots hold, by kind, below the host's share (`..mirrored`)
+/// and past it; how many distinct records hold a real view in the whole heap
+/// (what a remapping would have to fit); and how many records past the share
+/// are also somewhere below it (could share a host slot).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn census(start: u64, step: u64, mirrored: u32, count: u32) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    let began = Instant::now();
+    // empty, other bytes, stale, SRV, null SRV, UAV, null UAV, CBV, null CBV, memory view, sampler
+    const KINDS: [&str; 11] = [
+        "empty", "other", "stale", "srv", "null_srv", "uav", "null_uav", "cbv", "null_cbv", "memory", "sampler",
+    ];
+    let mut tally = [[0u32; 11]; 2];
+    let mut real: [HashSet<[u32; 2]>; 2] = Default::default();
+    for index in 0..count {
+        // SAFETY: a slot of a live title heap (the caller holds the heap list).
+        let record = unsafe { ((start + u64::from(index) * step) as *const [u32; 3]).read_unaligned() };
+        let side = usize::from(index >= mirrored);
+        let kind = if record == [0; 3] {
+            0
+        } else if record[0] != VIEW_TAG {
+            1
+        } else {
+            match view_at(record[1], record[2]) {
+                None => 2,
+                Some(View::Shader(r, _)) => if r != 0 { 3 } else { 4 },
+                Some(View::Unordered(r, _, _)) => if r != 0 { 5 } else { 6 },
+                Some(View::Constant(at, _)) => if at != 0 { 7 } else { 8 },
+                Some(View::Placed(..)) => 9,
+                Some(View::Sampler(_) | View::ConsoleSampler(_)) => 10,
+            }
+        };
+        tally[side][kind] += 1;
+        if matches!(kind, 3 | 5 | 7 | 9) {
+            real[side].insert([record[1], record[2]]);
+        }
+    }
+    let line = |t: &[u32; 11]| {
+        KINDS.iter().zip(t).filter(|(_, n)| **n > 0).map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+    };
+    let shared = real[1].iter().filter(|r| real[0].contains(*r)).count();
+    let distinct = real[0].len() + real[1].len() - shared;
+    tracing::warn!(
+        host_share = mirrored,
+        title_slots = count,
+        within_share = %line(&tally[0]),
+        past_share = %line(&tally[1]),
+        distinct_real_views = distinct,
+        distinct_real_past_share = real[1].len(),
+        of_which_also_within_share = shared,
+        took_ms = began.elapsed().as_millis() as u64,
+        "title view heap census"
+    );
 }
 
 /// Mirrors records copied directly into placed shader-visible heaps. Calls
