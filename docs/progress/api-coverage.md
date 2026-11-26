@@ -38,8 +38,9 @@ console's GPU code directly:
 - None of the 568 matches any of the 25,580 native programs in the containers we can
   read, by bytes or by instruction sequence. They probably come from the compressed
   archives. So the existing container translation cannot be reused by lookup.
-- The metadata blocks are a format of their own: a header with the block size less
-  0x14 and a count that grows by one per 0x40 bytes, then entries. Not mapped yet.
+- The metadata blocks are a format of their own. Compute's is mapped and checked against
+  all 68 programs; graphics is not yet. Everything known is in
+  [../native-pipelines.md](../native-pipelines.md).
 
 To implement them, the translator needs a `NativeProgram` built from code plus this
 metadata instead of from a container's record: stage, wave size, register counts, user
