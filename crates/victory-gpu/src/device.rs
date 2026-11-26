@@ -401,18 +401,23 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     E_NOTIMPL
 }
 
-/// `VICTORY_PIPELINE_DUMP=<dir>` (diagnostics builds): saves what the first
-/// 64 calls of each unknown pipeline method pass, to decode the two methods
-/// outside the title. `<slot>-<n>.desc` is the description's first 64 words;
-/// for each word followed by one that reads as a size (1 byte to 1 MiB),
+/// `VICTORY_PIPELINE_DUMP=<dir>` (diagnostics builds): saves what calls of
+/// the unknown pipeline methods pass, to decode the two methods outside the
+/// title. Kept: the first 64 calls of each method, then every 256th call and
+/// every graphics call with a third stage (`0x1c8`, word 13 set), up to 64
+/// of each. `<slot>-<n>.desc` is the description's first 64 words; for each
+/// word followed by one that reads as a size (1 byte to 1 MiB),
 /// `<slot>-<n>-w<k>.bin` is that many bytes at the address in word `k`, and
 /// for any other word that reads as an address, `<slot>-<n>-p<k>.bin` is the
-/// 256 bytes there. Game-derived data: the folder must be outside the
-/// repository (`victory_core::ensure_outside_repo`).
+/// 256 bytes there. The root signature in word 0, if one of ours, is saved
+/// once as `root-<hash>.rts` (D3D12's serialized form, as the title passed
+/// it) and named in `<slot>-<n>.root`. Game-derived data: the folder must be
+/// outside the repository (`victory_core::ensure_outside_repo`).
 #[cfg(all(windows, feature = "diagnostics"))]
 fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
     use std::path::PathBuf;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
         let dir = PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
@@ -428,7 +433,24 @@ fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
         Some(dir)
     });
     let Some(dir) = dir else { return };
-    if calls > 64 || desc.is_null() {
+    if desc.is_null() {
+        return;
+    }
+    // Beyond the first 64: every 256th call, and calls with a third stage.
+    static SPACED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static THIRD: AtomicU32 = AtomicU32::new(0);
+    let side = usize::from(slot == 0x218);
+    let wanted = |count: &AtomicU32| count.fetch_add(1, Ordering::Relaxed) < 64;
+    let third_stage = || {
+        let mut word = [0u8; 8];
+        // SAFETY: arithmetic only; the read goes through the kernel.
+        let at = unsafe { desc.add(13 * 8) };
+        slot == 0x1c8 && crate::host::read_into(at, &mut word) && u64::from_le_bytes(word) != 0
+    };
+    let keep = calls <= 64
+        || (calls.is_multiple_of(256) && wanted(&SPACED[side]))
+        || (third_stage() && wanted(&THIRD));
+    if !keep {
         return;
     }
     // As much of 512 bytes as can be read: the description may end a mapping.
@@ -439,9 +461,17 @@ fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
             return;
         }
     }
-    let name = format!("{slot:03x}-{calls:02}");
+    let name = format!("{slot:03x}-{calls:05}");
     let _ = std::fs::write(dir.join(format!("{name}.desc")), &bytes);
     let words: Vec<u64> = bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    if let Some(root) = crate::root::blob_of(words[0] as This) {
+        let hash = blake3::hash(root).to_hex()[..16].to_owned();
+        let file = dir.join(format!("root-{hash}.rts"));
+        if !file.exists() {
+            let _ = std::fs::write(&file, root);
+        }
+        let _ = std::fs::write(dir.join(format!("{name}.root")), &hash);
+    }
     let address = |w: u64| (0x1_0000..1 << 47).contains(&w);
     for (k, pair) in words.windows(2).enumerate() {
         let (at, len) = (pair[0], pair[1]);

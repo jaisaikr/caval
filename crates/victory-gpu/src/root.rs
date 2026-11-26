@@ -198,6 +198,22 @@ pub(crate) extern "system" fn create(
     object::hand_out(ROOT_SIGNATURE, root, iid, &ROOT_SIGNATURE_IIDS, out)
 }
 
+/// The serialized form behind `this`, if it is one of our root signatures
+/// (its first word is this kind's function table). For dumps: the title
+/// passes the pointer and keeps the object alive for the call.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn blob_of<'a>(this: This) -> Option<&'a [u8]> {
+    let mut first = [0u8; 8];
+    if this.is_null() || !crate::host::read_into(this.cast(), &mut first) {
+        return None;
+    }
+    if usize::from_le_bytes(first) != FUNCTIONS.0.as_ptr() as usize {
+        return None;
+    }
+    // SAFETY: one of our root signatures, checked above.
+    Some(unsafe { &(*this.cast::<RootSignature>()).blob })
+}
+
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
     let found = object::is(iid, &ROOT_SIGNATURE_IIDS).then_some(this);
     object::answer(ROOT_SIGNATURE, iid, found, out)
