@@ -3,6 +3,17 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (late night)
+
+**B1, `VICTORY_WAVE_WIDE=1`.** Adds 22 compute programs and re-translates 35. Trial 1
+lost the device (the two particle light-atlas programs, as upstream). Added
+`VICTORY_WAVE_WIDE_EXCEPT` to keep chosen programs on their old forms. Excepting the light
+atlas, temporal resolve (rough edges), scattering transmittance and water foam (water
+colour, underwater black) gives a stable run with colour, but black tiles on the water:
+traced in a capture to `CS_TransmissionVolumetrics_Tiled`'s wave-wide form skipping tiles.
+The switch stays off. FSR names one of the native-code methods
+`DeserializeComputePipelineStateX`. The free-list finding closed A3's last question.
+
 ## 2026-11-26 (night)
 
 **A1.** The 26 compute shaders refused on 32 lanes are five families (water volume light,

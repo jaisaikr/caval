@@ -14,9 +14,30 @@ each). A capture can be run again with `victory replay` to check a fix on the sa
 | V3 | Textures blurry or late | Free roam, driving | capture-3 | L6 (video memory full); prefetch held back under memory pressure (pagefile since raised) | recheck after pagefile change |
 | V4 | Objects missing for a frame | Free roam | none | L2 (descriptor slots run out) | open |
 | V5 | Water and underwater light | Boat mission | capture-1, capture-2 | S1 (three water transmission programs dropped) | open; needs a look at what is missing |
-| V7 | Water with black patches, not smooth, rough edges | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trial 2) only | none | patches: the water transmission programs' wave-wide forms (trial 3: gone without them); edges: the temporal resolve programs (guess) | open; the switch stays off |
+| V7 | Water with black patches in screen tiles; rough edges | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trials 2 and 4) only | capture-4 | patches: tiles `water_shading:CS_TransmissionVolumetrics_Tiled`'s wave-wide form does not write (traced, below); edges: the temporal resolve programs | open; the switch stays off |
 | V8 | Water without colour, underwater fully black (without the switch underwater has colour and visibility) | `VICTORY_WAVE_WIDE=1` with exceptions (B1 trial 3) | none | **the four `scattering_transmittance_system` programs and `water_interaction_foam:CS_DisturbersContribution` in their wave-wide forms**: with them on their old forms (B1 trial 4) the colour and underwater visibility came back | cause found; they stay on their old forms |
 | V6 | Trees, plants and far buildings flicker | Outdoors (README, upstream machine) | none | unknown | not yet seen here; watch for it |
+
+### V7, traced (capture-4, `victory replay --pixel`)
+
+Black pixel (1200, 440) against water pixel (300, 700) in the same frame:
+
+- Before list 218 the two have like surfaces and light.
+- `218:44` `water_shading:CS_TransmissionVolumetrics_Tiled` (`5dc3b25986622949`, indirect,
+  translated only with the switch) writes the water pixel's tile (0.20 0.54 0.52) and
+  **not the black one's**; `218:98` `water_shading:CS_Transmission` (indirect, translated
+  the same with and without the switch) skips the same tile. The resolve then gives
+  0.05 0.14 0.37 against 1.34 4.96 5.62, and the picture black.
+- Ruled out: the binning offsets program (`shader_binning_utils:CS_GenerateShaderBinOffsets`,
+  re-translated by the switch): replayed with its old form (`--shaders`), no change.
+  The argument clamp: the list's budget is 2^27 threads, far above these dispatches; the
+  two failing `indirect.rs` tests are stale (they expect `VICTORY_INDIRECT_REST=1`, off by
+  default since the bug journal's 21:30 entry).
+- Reading: the wave-wide form of `CS_TransmissionVolumetrics_Tiled` leaves out some of
+  the tiles it is given, and the later water passes, whose tile lists it appears to
+  build, inherit the gaps (**guess** for the second part: from the argument buffers in
+  the listing). There is no other form of this program to compare with: it does not
+  translate without the switch.
 
 ## Closed
 
