@@ -191,11 +191,31 @@ pub(crate) extern "system" fn create(
     // SAFETY: the title passes `size` bytes.
     let blob = unsafe { std::slice::from_raw_parts(blob, size) }.to_vec();
     tracing::debug!(size, "root signature");
+    // Every root signature the title makes, to match pipelines' bindings.
+    #[cfg(all(windows, feature = "diagnostics"))]
+    if crate::device::pipeline_dump_dir().is_some() {
+        dump(&blob);
+    }
     let root = Box::new(RootSignature {
         object: Object::new(&FUNCTIONS),
         blob,
     });
     object::hand_out(ROOT_SIGNATURE, root, iid, &ROOT_SIGNATURE_IIDS, out)
+}
+
+/// With `VICTORY_PIPELINE_DUMP` set (diagnostics builds): saves a serialized
+/// root signature once, as `root-<hash>.rts` (the first 16 hex digits of its
+/// BLAKE3), and returns that hash.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn dump(blob: &[u8]) -> String {
+    let hash = blake3::hash(blob).to_hex()[..16].to_owned();
+    if let Some(dir) = crate::device::pipeline_dump_dir() {
+        let file = dir.join(format!("root-{hash}.rts"));
+        if !file.exists() {
+            let _ = std::fs::write(&file, blob);
+        }
+    }
+    hash
 }
 
 /// The serialized form behind `this`, if it is one of our root signatures

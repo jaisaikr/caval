@@ -414,12 +414,11 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
 /// it) and named in `<slot>-<n>.root`. Game-derived data: the folder must be
 /// outside the repository (`victory_core::ensure_outside_repo`).
 #[cfg(all(windows, feature = "diagnostics"))]
-fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
+pub(crate) fn pipeline_dump_dir() -> Option<&'static std::path::Path> {
     use std::path::PathBuf;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU32, Ordering};
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let dir = DIR.get_or_init(|| {
+    DIR.get_or_init(|| {
         let dir = PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
         if let Err(e) = victory_core::ensure_outside_repo(&dir) {
             tracing::warn!(%e, "VICTORY_PIPELINE_DUMP refused");
@@ -431,8 +430,14 @@ fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
         }
         tracing::info!(dir = %dir.display(), "unknown pipeline methods are dumped");
         Some(dir)
-    });
-    let Some(dir) = dir else { return };
+    })
+    .as_deref()
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let Some(dir) = pipeline_dump_dir() else { return };
     if desc.is_null() {
         return;
     }
@@ -465,11 +470,7 @@ fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
     let _ = std::fs::write(dir.join(format!("{name}.desc")), &bytes);
     let words: Vec<u64> = bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
     if let Some(root) = crate::root::blob_of(words[0] as This) {
-        let hash = blake3::hash(root).to_hex()[..16].to_owned();
-        let file = dir.join(format!("root-{hash}.rts"));
-        if !file.exists() {
-            let _ = std::fs::write(&file, root);
-        }
+        let hash = crate::root::dump(root);
         let _ = std::fs::write(dir.join(format!("{name}.root")), &hash);
     }
     let address = |w: u64| (0x1_0000..1 << 47).contains(&w);
