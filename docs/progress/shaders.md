@@ -107,8 +107,16 @@ without the switch. 2.5 min, no device loss, the same 2 dropped. Seen: **no blac
 on the water (so the water transmission programs' wave-wide forms caused them), but **the
 water had no colour at all and underwater was fully black**. Without the switch the water
 has colour (captures 1 and 2), and the water transmission programs are dropped there too,
-so a program the switch still changes takes the colour: suspects the four
-`scattering_transmittance_system` programs and `water_interaction_foam:CS_DisturbersContribution`.
+and a program the switch still changes was thought to take the colour (the scattering and
+foam programs). **Wrong**: see trial 5 and V8 in `visual-bugs.md`: the colour follows the
+water volumetrics pass itself.
+
+**B1 trial 5 (2026-11-26): held; no black tiles, no colour.** Excepted: light atlas,
+scattering, foam and the five water transmission programs (dropped, as without the
+switch); temporal resolve on the wave-wide form. 2 min, no device loss. No black tiles,
+but the water black and underwater pitch black, as in trial 3. Replaying capture-4
+without the volumetrics pass reproduces it (V8): the water colour needs that pass, so the
+water cannot be had by leaving it out, only by fixing its wave-wide form (V7).
 
 Then: narrow the switch so the two light-atlas programs keep their current form
 (approximate local waves) and everything else the switch helps takes the wave-wide one;
