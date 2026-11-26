@@ -777,7 +777,29 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
 /// the join may have other ways in (an inner branch that ends together with an outer one).
 /// That leaves out most of the skips of the title's large lighting programs, whose bodies
 /// are then code every lane runs.
+thread_local! {
+    /// [`without_skips`] leaves out skips around first-lane counted loops too (the old way),
+    /// for a program that translates no other way.
+    static LOOSE_SKIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`without_skips`] kept a skip for such a loop since this was last cleared.
+    static KEPT_FOR_LOOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with [`without_skips`] leaving out skips around first-lane counted loops too.
+pub(crate) fn with_loose_skips<T>(f: impl FnOnce() -> T) -> T {
+    LOOSE_SKIPS.with(|l| l.set(true));
+    let r = f();
+    LOOSE_SKIPS.with(|l| l.set(false));
+    r
+}
+
+/// Whether [`without_skips`] kept a skip for a first-lane counted loop since the last call.
+pub(crate) fn take_kept_for_loop() -> bool {
+    KEPT_FOR_LOOP.with(|k| k.replace(false))
+}
+
 pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
+    let loose = LOOSE_SKIPS.with(|l| l.get());
     let n = p.blocks.len();
     let ends = |b: usize| {
         p.blocks[b].exit == Exit::End
@@ -837,6 +859,33 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         }
         v
     };
+    // What defines each value: an instruction's name, or a join's ways in.
+    let mut made_by: std::collections::HashMap<Value, &'static str> = Default::default();
+    let mut joined: std::collections::HashMap<Value, Vec<Value>> = Default::default();
+    for block in &p.blocks {
+        for phi in &block.phis {
+            joined.insert(phi.value, phi.args.clone());
+        }
+        for inst in &block.insts {
+            for w in &inst.writes {
+                made_by.insert(w.1, inst.name());
+            }
+        }
+    }
+    // Whether an SCC value is, on some way in, the result of a compare of scalars.
+    let scc_from_compare = |v: Value| {
+        let (mut stack, mut seen) = (vec![v], std::collections::HashSet::new());
+        while let Some(v) = stack.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            if made_by.get(&v).is_some_and(|n| n.starts_with("s_cmp")) {
+                return true;
+            }
+            stack.extend(joined.get(&v).into_iter().flatten().copied());
+        }
+        false
+    };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
         let mut inside = vec![false; n];
@@ -857,6 +906,45 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         // entered only through the branch
         for x in (0..n).filter(|&x| inside[x]) {
             if p.blocks[x].preds.iter().any(|&q| q != b && !inside[q]) {
+                return None;
+            }
+        }
+        // No loop that the lanes do not end. Walked with EXEC clear, a loop counted by
+        // scalars runs as if lanes were there, and those scalars are often first-lane reads,
+        // of no lane then (undefined): `water_shading:CS_TransmissionVolumetrics_Tiled`
+        // loops over depth slices from `v_readfirstlane_b32` bounds in a region the console
+        // skips when no lane is left; walked by a host wave of no lane, its bounds were
+        // garbage, the loop ran into the loop limit and 40 tiles of the water's volumetric
+        // light were never written (capture 7 of 2026-11-26, replayed). An EXEC loop
+        // (`s_cbranch_execnz` back) ends at once with no lane. Only where the region reads a
+        // lane into a scalar: a loop counted by scalars from before it runs the same either way
+        // (the title's shadow classification programs have such loops in skipped regions).
+        // (the first lane's: a lane read by its number, `v_readlane_b32`, is the same with
+        // EXEC clear, and the title's shadow classification loops over lanes that way)
+        let reads_lane = (0..n).filter(|&x| inside[x]).any(|x| {
+            p.blocks[x].insts.iter().any(|i| {
+                i.name() == "v_readfirstlane_b32"
+                    || i.name().starts_with("s_ff1_i32") && i.reads.iter().any(|r| matches!(r.0, Reg::S(126 | 127)))
+            })
+        });
+        for x in (0..n).filter(|&x| inside[x] && reads_lane && !loose) {
+            let back = p.blocks[x]
+                .exit
+                .successors()
+                .into_iter()
+                .any(|y| inside[y] && p.blocks[y].offset <= p.blocks[x].offset);
+            // Counted: SCC from a compare of scalars (`s_cmp_ge_i32 s25, s24`). A waterfall
+            // loop, which takes lanes off a mask until none is left (`s_andn2_b64` sets SCC),
+            // ends after one pass with no lane, and the title's shadow classification and
+            // decal programs have those in skipped regions.
+            // (the SCC the branch reads, through joins: the compare may be in another block)
+            let counted = matches!(p.blocks[x].exit, Exit::Branch { .. })
+                && p.blocks[x].insts.last().is_some_and(|branch| {
+                    branch.name().starts_with("s_cbranch_scc")
+                        && branch.reads.iter().filter(|r| r.0 == Reg::Scc).any(|r| scc_from_compare(r.1))
+                });
+            if back && counted {
+                KEPT_FOR_LOOP.with(|k| k.set(true));
                 return None;
             }
         }
@@ -887,16 +975,32 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         }
         Some(inside)
     };
+    // Diagnostics: `VICTORY_SKIPS_KEEP=<hex offset>,...` keeps the skips whose branch is at
+    // those offsets, to find one whose removal changes a result; `VICTORY_SKIPS_SAY=1` names
+    // the ones left out.
+    let keep: Vec<usize> = std::env::var("VICTORY_SKIPS_KEEP")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|s| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+        .collect();
+    let say = std::env::var_os("VICTORY_SKIPS_SAY").is_some();
     let mut blocks = p.blocks.clone();
     let mut any = false;
     for b in 0..n {
         let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
             continue;
         };
-        if !p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz") {
+        let Some(branch) = p.blocks[b].insts.last().filter(|i| i.name() == "s_cbranch_execz") else {
+            continue;
+        };
+        let at = branch.machine.offset;
+        if keep.contains(&at) {
             continue;
         }
         if ends(taken) || skipped(b, taken, not_taken).is_some() {
+            if say {
+                eprintln!("SKIP-LEFT-OUT deep={deep} {at:#x} {}", if ends(taken) { "early-out" } else { "skip" });
+            }
             blocks[b].insts.pop();
             blocks[b].exit = Exit::Jump(not_taken);
             any = true;

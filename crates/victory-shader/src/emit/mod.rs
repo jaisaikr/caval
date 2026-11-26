@@ -438,6 +438,33 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
+    // Skips around a loop counted from a first-lane read are kept ([`ir::without_skips`]);
+    // a program that then translates no way at all is taken the old way, its skips left out
+    // all the same (as before: 11 programs, among them the shadow classification ones,
+    // translate no other way). `VICTORY_SKIPS_LOOSE=1`: always the old way.
+    let loose = std::env::var_os("VICTORY_SKIPS_LOOSE").is_some_and(|v| v == "1");
+    if loose {
+        return ir::with_loose_skips(|| emit_forms(c, native, p, st, io, res));
+    }
+    ir::take_kept_for_loop();
+    let strict = emit_forms(c, native, p, st, io, res);
+    if matches!(strict, Err(ShaderError::Unsupported { .. })) && ir::take_kept_for_loop() {
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            eprintln!("WAVE64-RETRY skips kept for first-lane loops: no form; once more without them");
+        }
+        return ir::with_loose_skips(|| emit_forms(c, native, p, st, io, res));
+    }
+    strict
+}
+
+fn emit_forms(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     let original = emit_program(c, native, p, st, io, res);

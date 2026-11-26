@@ -68,6 +68,8 @@ fn build() -> [u8; 32] {
             "VICTORY_WAVE_WIDE_BASE",
             "VICTORY_WAVE_NOT_FORMS",
             "VICTORY_WAVE_IDIOM_FIRST",
+            "VICTORY_SKIPS_KEEP",
+            "VICTORY_SKIPS_LOOSE",
             "VICTORY_WAVE_DEEP_SKIPS",
             "VICTORY_WAVE_OWN_BITS",
             "VICTORY_WAVE_LOCAL",
