@@ -35,26 +35,40 @@ for every emitted program, validated or not.
 
 | Id | What | Count | Effect | State |
 |---|---|---|---|---|
-| S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, some particles and effects | open |
+| S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, GPU particles, decal trails, hair shadows, clipped effects | open; 20 translate with `VICTORY_WAVE_WIDE=1` (below) |
 | S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter` | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open |
 | S3 | `shadowmask:CS_TraceShadowRays_*`: `a descriptor read only as data` | 5 | Ray-traced shadow mask missing | open |
 | S4 | Mesh programs whose outputs pass D3D12's 32 KiB limit; emitted anyway (`lower.rs:4626`) | 71 | Undefined on the host. Faces were missing on driver 617.14 and are drawn on 621.40 | works by luck |
 | S5 | Outputs packed into one row with different interpolation modes | 45 | Validator refuses; driver takes them. Fire and foliage programs. Effect unknown | open |
 | S6 | `out of bound coord must be undef` | 3 | Validator refuses; mirror-reflection pixel programs. Effect unknown | open |
 
-### S1: the six met in live runs
+### S1: the 26 compute shaders (A1, 2026-11-26)
 
-| Hash | Name | Run |
-|---|---|---|
-| `02384a60fda6f2d0` | `vfx_triangleClip:CS_DefragHeap_ComputeRelocations` | every run |
-| `6b82bc7d22016cb5` | `vfx_triangleClip:CS_CollectTriangles_Meshlets` | every run |
-| `5dc3b25986622949` | `water_shading:CS_TransmissionVolumetrics_Tiled` | every run |
-| `6f225b641c5b0708` | `water_shading:CS_TransmissionVolumetrics_Tiled_LocalLights` | every run |
-| `926c46bab3b86bd6` | `water_shading:CS_TransmissionVolumetricsSubmerged` | every run |
-| `a10179ab7eda0dc3` | not named yet | after the boat capture |
+All 26 are refused for the same reason: they keep 64-lane waves because they read and
+write group-shared memory (LDS) inside a branch where lanes diverge, in groups over 32
+lanes. Most also use whole-wave values as data (`v_mbcnt` lane counts, `v_readlane`,
+wave masks), which rules out treating each 32-lane half as its own wave ("a count or sum
+over the wave used as data"). Found with `VICTORY_WAVE_WHY=1` and
+`VICTORY_TRANSLATE_ONLY=<hashes>` on `translate`, offline.
 
-`VICTORY_WAVE_WIDE=1` is an existing, off-by-default form for such programs; the code
-notes it lost the device on two particle programs. Not tried on this machine.
+| Family | Shaders | Draws | With `VICTORY_WAVE_WIDE=1` |
+|---|---|---|---|
+| `water_shading:CS_TransmissionVolumetrics*` | 5 | light inside and under water volumes | all 5 translate and validate |
+| `GpuParticleEmit:CS_Emit*` | 7 | GPU particles emitted from meshes and their edges | all 7 |
+| `shadowmask:CS_GenerateShadowMasks*_SampleHairScreenSpace` | 2 | screen-space shadows for hair | both |
+| `vfx_proj_decal_trail:*` | 9 | projected decal trails (tyre tracks, liquid trails) | 6; not `BuildProjDecalTrailProjectionBoxInstances`, `BuildProjDecalTrailVertexBufferFromNodes`, `DefragHeap_ComputeRelocations` |
+| `vfx_triangleClip:*` | 3 | effects clipped to geometry | none |
+
+The six seen dropped in live runs are among them: the four `water_shading` ones named
+before plus `CS_TransmissionVolumetrics_VolumePortalsOnly` (`a10179ab7eda0dc3`), and the
+two `vfx_triangleClip` ones.
+
+**`VICTORY_WAVE_WIDE=1`** (off by default) runs a console wave's diverging branches across
+both host waves, with two group barriers per branch. 20 of the 26 translate and pass the
+validator with it; the 6 others fail with "wave-wide branches in a thread group of several
+console waves is not supported". Not tried in the game on this machine: the code notes it
+lost the device upstream on two particle programs (`emit/mod.rs`, runs 121-124). Next:
+try it in a run, one family at a time, watching for a device loss.
 
 ## Closed
 

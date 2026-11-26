@@ -33,8 +33,10 @@ then what still looks wrong.
 
 ### A. Know exactly what is missing (no code changes)
 
-- [ ] A1. Name the 6 compute shaders the live runs dropped and the 26 the offline pass
+- [x] A1. Name the 6 compute shaders the live runs dropped and the 26 the offline pass
       refuses under 32-lane waves; note what each one draws. *(shaders.md, S1)*
+      Done: five families; all keep 64 lanes for shared memory in diverging branches.
+      20 translate and validate with `VICTORY_WAVE_WIDE=1`, untried in the game.
 - [ ] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
       creation slots, one each on pipeline state, command list, command queue), and what
       the title uses them for. *(api-coverage.md, A1-A5)*
@@ -52,7 +54,8 @@ then what still looks wrong.
 ### B. Shaders
 
 - [ ] B1. 32-lane translation for the 26 compute programs that need 64-lane waves
-      (water transmission, GPU particles, effect clipping). *(S1)*
+      (water transmission, GPU particles, decal trails, hair shadows, effect clipping).
+      First: try `VICTORY_WAVE_WIDE=1` in the game for the 20 it translates. *(S1)*
 - [ ] B2. The 195 `GS_VoxelizeGeneric` geometry programs (lighting voxelization). *(S2)*
 - [ ] B3. The 5 `CS_TraceShadowRays` programs. *(S3)*
 - [ ] B4. The 71 character mesh programs over D3D12's 32 KiB output limit: make them
