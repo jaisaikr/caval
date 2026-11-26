@@ -608,12 +608,24 @@ pub fn emit(
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
                 if wide_on || driver_loop {
-                    let bases = [
+                    let mut bases = [
                         deep.as_ref().map(|f| &f.0),
                         forms[1].1.as_ref().map(|f| &f.0),
                         forms[0].1.as_ref().map(|f| &f.0),
                         Some(p),
                     ];
+                    // Diagnostics: `VICTORY_WAVE_WIDE_BASE=deep|skips|early|plain` starts the
+                    // wave-wide form from that one form of the program only (none if it has
+                    // no such form), to tell which simplification a wrong result comes from.
+                    if let Ok(only) = std::env::var("VICTORY_WAVE_WIDE_BASE")
+                        && let Some(keep) = ["deep", "skips", "early", "plain"].iter().position(|n| *n == only)
+                    {
+                        for (i, base) in bases.iter_mut().enumerate() {
+                            if i != keep {
+                                *base = None;
+                            }
+                        }
+                    }
                     if let Some(base) = bases.into_iter().flatten().next() {
                         let again = widen(c, native, base, why, driver_loop);
                         report("wave-wide branches", &again);

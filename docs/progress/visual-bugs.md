@@ -39,6 +39,26 @@ Black pixel (1200, 440) against water pixel (300, 700) in the same frame:
   the listing). There is no other form of this program to compare with: it does not
   translate without the switch.
 
+**Offline loop** (2026-11-26): emit the program with `translate` (`VICTORY_EMIT_DUMP`,
+`VICTORY_TRANSLATE_ONLY=5dc3b25986622949`), name it `5dc3b25986622949.dxil`, replay
+capture-4 with `--shaders <folder> --pixel 1200,440 --pixel 300,700`. The emitted base form
+reproduces the black tile exactly.
+
+**Ruled out by it:** seven translations of the program, all swapped in and accepted, all
+leave the black pixel's tile unwritten: the base form; `VICTORY_WAVE_DEEP_SKIPS=0`;
+`VICTORY_FIRSTLANE_OWN=1`; and the wave-wide form started from each simplification of the
+program (`VICTORY_WAVE_WIDE_BASE=deep|skips|early|plain`, a diagnostics switch added for
+this), up to `plain`, where all ten per-lane branches, the early exits among them, are taken
+wave-wide. (`VICTORY_WAVE_OWN_BITS=0` and `VICTORY_STRICT_JOINS=1` give the base form's
+bytes.)
+
+**Reading now:** the group for that tile does not run at all, or reads another tile: the
+tile list it indexes by group (a buffer at table offset 0x40) or the dispatch's group
+count (clamped from the title's arguments into buffer 51126) leaves it out. That would also
+be why `CS_Transmission`, unchanged by the switch, skips it. Next: read back, in the
+replay, the arguments and the tile list `218:44` uses (needs a replay option to read a
+buffer back), and find what writes them.
+
 ## Closed
 
 | Seen | Fixed by |
