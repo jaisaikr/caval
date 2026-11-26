@@ -14,7 +14,7 @@ the list grows as more of the game is played.
 |---|---|---|---|---|---|---|
 | A1 | device, pipeline creation | `0x1c8` | up to 16,384 a run | Graphics pipeline from native GFX10 code (see below) | "the title goes without this pipeline" | identified; format partly decoded |
 | A2 | device, pipeline creation | `0x218` | up to 2,048 a run | Compute pipeline from native GFX10 code (see below) | same | identified; format partly decoded |
-| A3 | pipeline state | `0x58` | logged once | A console-only extension method (none on PC), called by the FSR upscaler DLL | unknown | identified (caller); method unknown |
+| A3 | pipeline state | `0x58` | logged once | A console-only "pipeline info" method: `(this, 0, 0, ID3DBlob** out) -> HRESULT`, called by the FSR upscaler DLL (below) | FSR keeps no size for the pipeline: a memory requirement it later uses stays at its old value (probably 0) | identified; what the size is for: not traced |
 | A4 | command list | `0x1a8` | logged once | **`ClearUnorderedAccessViewUint`**, called by the FSR upscaler DLL | FSR's writable resources are never cleared: it may work from old data (ghosting, shimmer) | identified; to implement (C2) |
 | A5 | command queue | `0xb8` | once, at shutdown | Suspend (newer queue layout, `queue.rs`) | none | identified; answering `S_OK` would do |
 
@@ -28,6 +28,26 @@ the call instructions `call [rax+0x58]` and `call [rax+0x1a8]` end at `+0x5870` 
 Slot `0x1a8`: the console's list layout matches PC D3D12 from SetDescriptorHeaps on,
 four slots later (ClearDepthStencilView `0x198`, ClearRenderTargetView `0x1a0`), so it
 is ClearUnorderedAccessViewUint.
+
+**A3, read from the FSR DLL** (`dumpbin /disasm`, image base `0x180000000`):
+
+```text
+180005825  call [rax+1F0h]      ; device: create_compute_x, the pipeline into [rbx+10h]
+18000583C  call [rax+30h]       ; pipeline: SetName
+18000586D  call [rax+58h]       ; pipeline->0x58(0, 0, &blob); fails: skip to 1800058AF
+180005881  call [rax+18h]       ; blob->GetBufferPointer
+180005884  mov  ecx,[rax]       ; its first dword
+180005886  shl  ecx,0Ah         ; x 1024: a size in KiB
+180005889  mov  [rbx+44h],ecx   ; kept per pipeline
+180005894  call [rax+10h]       ; blob->Release
+18000589E  ...  cmovb           ; and the largest of them at [context+10F8h]
+```
+
+So `0x58` returns an `ID3DBlob` (slot `0x18` GetBufferPointer, `0x10` Release) whose
+first dword is a size in KiB, and FSR keeps the largest over its pipelines: a memory
+requirement, scratch most likely (**guess**: where `+0x10F8` is read is not traced).
+Answering it needs that size for a pipeline, or a blob with 0 if FSR's use of it turns
+out not to matter on the host.
 
 ### A1 and A2: what the descriptions hold (2026-11-26)
 

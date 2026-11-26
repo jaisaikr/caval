@@ -73,8 +73,9 @@ then what still looks wrong.
 
 - [ ] C1. Implement the two pipeline creation methods (116 calls a run go unanswered).
 - [ ] C2. Implement the three object methods: ClearUnorderedAccessViewUint first (FSR's
-      resources are never cleared without it), then queue Suspend (`S_OK`), then find
-      out what pipeline state `0x58` is.
+      resources are never cleared without it), then queue Suspend (`S_OK`), then
+      pipeline state `0x58`: returns a blob whose first dword is a size in KiB that FSR
+      keeps the largest of; trace what FSR sizes with it, then answer it.
 - [ ] C3. View heap past the host's share (slot 737,855): remap instead of cutting. The
       distinct real views (~212,000 at most) fit; the shaders' slot indices need a
       translation table. *(L1)*
