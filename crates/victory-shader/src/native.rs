@@ -61,7 +61,28 @@
 //! ```
 //!
 //! Rows are registers of the container's signature parts (`ISG1`, `OSG1`).
-//! Merged stages keep their stage data in another layout (not read).
+//!
+//! An export stage (`Es`, the vertex half of a geometry pipeline) has the
+//! vertex stage data layout; its outputs are not exported but written to
+//! the ES-to-GS ring in LDS, `row * 4 + channel` dwords into the vertex's
+//! item. A geometry stage (`Gs`, legacy on-chip) keeps a whole vertex
+//! program record for its copy shader (the hardware vertex stage that reads
+//! the GS-to-VS ring and exports) and that program's vertex stage data,
+//! then its own words:
+//!
+//! ```text
+//! stage data +0x34  copy shader record (0x54 bytes; code offset, length)
+//!            +0x88  copy shader stage data (vertex layout, 0x1f4 bytes):
+//!                   its outputs are the geometry stage's
+//!            +0x27c u32 GS-to-VS ring dwords per primitive
+//!                   (max vertices * vertex dwords)
+//!            +0x280 u32 1 in every program seen (meaning not known)
+//!            +0x284 u32 most vertices emitted per invocation
+//!            +0x28c u32 dwords per emitted vertex in the GS-to-VS ring
+//! ```
+//!
+//! In both rings a vertex's output row `r`, channel `c` sits at dword
+//! `r * 4 + c` of its item (the copy shader reads them back so).
 //!
 //! Other kinds seen: 0x07 program header + bitcode (or a stub when stripped),
 //! 0x0a `xbop` (compiler options), 0x0e a table not decoded yet, 0x10 and
@@ -118,6 +139,11 @@ const VS_OUTPUT_COUNT: usize = 0x188;
 const CS_RSRC2: usize = 0x24;
 const CS_THREADS: usize = 0x28;
 const RECORD_LDS: usize = 0x4c;
+const GS_COPY_RECORD: usize = 0x34;
+const GS_COPY_DATA: usize = GS_COPY_RECORD + RECORD_SIZE as usize;
+const GS_PRIM_DWORDS: usize = 0x27c;
+const GS_MAX_VERTICES: usize = 0x284;
+const GS_VERTEX_DWORDS: usize = 0x28c;
 const MS_CLIP_CNTL: usize = 0x194;
 const MS_INFO: usize = 0x448;
 const FSPX_VERSION: u32 = 1;
@@ -280,6 +306,29 @@ pub enum StageIo {
     },
     Cs(ComputeIo),
     Ms(MeshIo),
+    /// The vertex half of a geometry pipeline: inputs as a vertex
+    /// program's, outputs written to the ES-to-GS ring (module notes).
+    Es {
+        inputs: Vec<VsInput>,
+        outputs: Vec<VsOutput>,
+    },
+    Gs(GeometryIo),
+}
+
+/// A legacy on-chip geometry program's outputs and limits. Its inputs are
+/// the export stage's outputs, read from the ES-to-GS ring; each
+/// `s_sendmsg` GS emit sends the vertex it wrote to the GS-to-VS ring,
+/// which the copy shader exports (module notes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeometryIo {
+    /// What the copy shader exports, `exp param<param>`: the geometry
+    /// stage's outputs by row (the position is row 0, not listed).
+    pub outputs: Vec<VsOutput>,
+    pub max_vertices: u32,
+    /// Dwords per emitted vertex in the GS-to-VS ring.
+    pub vertex_dwords: u32,
+    /// The copy shader's GFX10 code, as stored.
+    pub copy_code: Vec<u8>,
 }
 
 /// A mesh program's outputs and limits. It runs as one hardware NGG stage:
@@ -726,6 +775,11 @@ fn programs(fssm: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
                 ],
             }),
             HwStage::Ms => ms_io(stage_data, u32_at(record, RECORD_LDS)?)?,
+            HwStage::Es => match vs_io(stage_data)? {
+                StageIo::Vs { inputs, outputs } => StageIo::Es { inputs, outputs },
+                _ => unreachable!("vs_io gives vertex I/O"),
+            },
+            HwStage::Gs => gs_io(payload, stage_data)?,
             _ => StageIo::None,
         };
         out.push(NativeProgram {
@@ -828,6 +882,36 @@ fn vs_io(data: &[u8]) -> Result<StageIo, ShaderError> {
         .collect();
     let outputs = vs_outputs(data)?;
     Ok(StageIo::Vs { inputs, outputs })
+}
+
+fn gs_io(payload: &[u8], data: &[u8]) -> Result<StageIo, ShaderError> {
+    let copy = data
+        .get(GS_COPY_RECORD..GS_COPY_DATA)
+        .ok_or(Malformed("stage data out of bounds"))?;
+    let copy_code = bytes(payload, u64_at(copy, 0)?, u64_at(copy, 8)?)
+        .ok_or(Malformed("copy shader out of bounds"))?
+        .to_vec();
+    let copy_data = data
+        .get(GS_COPY_DATA..)
+        .ok_or(Malformed("stage data out of bounds"))?;
+    let outputs = vs_outputs(copy_data)?;
+    let max_vertices = u32_at(data, GS_MAX_VERTICES)?;
+    let vertex_dwords = u32_at(data, GS_VERTEX_DWORDS)?;
+    // Each output row's four dwords, and the position's, fit in a vertex,
+    // and the primitive's dwords are the vertices'.
+    let rows = outputs.iter().map(|o| u32::from(o.row) + 1).max().unwrap_or(1);
+    if max_vertices == 0
+        || rows * 4 > vertex_dwords
+        || u64::from(u32_at(data, GS_PRIM_DWORDS)?) != u64::from(max_vertices) * u64::from(vertex_dwords)
+    {
+        return Err(Malformed("implausible geometry stage layout"));
+    }
+    Ok(StageIo::Gs(GeometryIo {
+        outputs,
+        max_vertices,
+        vertex_dwords,
+        copy_code,
+    }))
 }
 
 fn ms_io(data: &[u8], lds_bytes: u32) -> Result<StageIo, ShaderError> {
@@ -1129,6 +1213,84 @@ mod tests {
                 lds_bytes: 16,
             })
         );
+    }
+
+    /// A geometry stage as the title's voxelization programs have it: the
+    /// copy shader's record and outputs (rows 1 to 4), three vertices of 20
+    /// dwords. The copy shader's code is found through its record.
+    fn geometry_blob(rows: u8, vertex_dwords: u32) -> Vec<u8> {
+        let mut blob = fssm(&[(HwStage::Gs, &VS_CODE)]);
+        let e = stage_data_at(&blob, HwStage::Gs);
+        let copy = e + GS_COPY_DATA;
+        for row in 1..=rows {
+            let at = copy + VS_OUTPUTS + 6 * usize::from(row - 1);
+            blob[at..at + 6].copy_from_slice(&[6, row, row - 1, 0, 0, 0]);
+        }
+        blob[copy + VS_OUTPUT_COUNT..][..4].copy_from_slice(&u32::from(rows).to_le_bytes());
+        for (at, v) in [(GS_PRIM_DWORDS, 3 * vertex_dwords), (GS_MAX_VERTICES, 3), (GS_VERTEX_DWORDS, vertex_dwords)] {
+            blob[e + at..][..4].copy_from_slice(&v.to_le_bytes());
+        }
+        // The copy shader's code: the program's own code (payload offsets).
+        let record = e - RECORD_SIZE as usize;
+        let code = blob[record..record + 16].to_vec();
+        blob[e + GS_COPY_RECORD..][..16].copy_from_slice(&code);
+        blob
+    }
+
+    #[test]
+    fn reads_the_geometry_stage_and_its_copy_shader() {
+        let blob = geometry_blob(4, 20);
+        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
+        assert_eq!(p.stage, HwStage::Gs);
+        let out = |row, param| VsOutput {
+            usage: Usage::Generic,
+            row,
+            param,
+            fp16: false,
+            pack2: false,
+        };
+        assert_eq!(
+            p.io,
+            StageIo::Gs(GeometryIo {
+                outputs: vec![out(1, 0), out(2, 1), out(3, 2), out(4, 3)],
+                max_vertices: 3,
+                vertex_dwords: 20,
+                copy_code: VS_CODE.to_vec(),
+            })
+        );
+    }
+
+    /// Rows past the vertex's dwords, or a primitive size that is not the
+    /// vertices', are no layout of the hardware's.
+    #[test]
+    fn refuses_an_implausible_geometry_layout() {
+        for blob in [geometry_blob(4, 16), {
+            let mut b = geometry_blob(4, 20);
+            let e = stage_data_at(&b, HwStage::Gs);
+            b[e + GS_PRIM_DWORDS..][..4].copy_from_slice(&59u32.to_le_bytes());
+            b
+        }] {
+            let err = native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap_err();
+            assert_eq!(err, Malformed("implausible geometry stage layout"));
+        }
+    }
+
+    /// The export stage's data is a vertex program's: inputs as fetched,
+    /// outputs (here the position, usage 0, and row 1) as rows of the ring.
+    #[test]
+    fn reads_the_export_stage_as_a_vertex_stage() {
+        let mut blob = fssm(&[(HwStage::Es, &VS_CODE)]);
+        let e = stage_data_at(&blob, HwStage::Es);
+        blob[e + VS_INPUTS..][..5].copy_from_slice(&[6, 0, 7, 9, 0]);
+        blob[e + VS_INPUT_COUNT..][..4].copy_from_slice(&1u32.to_le_bytes());
+        blob[e + VS_OUTPUTS..][..12].copy_from_slice(&[0, 0, 0, 0, 0, 0, 6, 1, 1, 0, 0, 0]);
+        blob[e + VS_OUTPUT_COUNT..][..4].copy_from_slice(&2u32.to_le_bytes());
+        let p = &native_programs(&part(&[(KIND_NATIVE, &xbch(&blob))])).unwrap()[0];
+        let StageIo::Es { inputs, outputs } = &p.io else {
+            panic!("{:?}", p.io);
+        };
+        assert_eq!((inputs.len(), inputs[0].vgpr, inputs[0].mask), (1, 9, 7));
+        assert_eq!(outputs.iter().map(|o| (o.usage, o.row)).collect::<Vec<_>>(), [(Usage::Other(0), 0), (Usage::Generic, 1)]);
     }
 
     #[test]

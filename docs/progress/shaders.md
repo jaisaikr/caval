@@ -36,11 +36,48 @@ for every emitted program, validated or not.
 | Id | What | Count | Effect | State |
 |---|---|---|---|---|
 | S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, GPU particles, decal trails, hair shadows, clipped effects | open; 20 translate with `VICTORY_WAVE_WIDE=1` (below) |
-| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter` | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open |
+| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; stage data decoded (step 1 of 4) |
 | S3 | `shadowmask:CS_TraceShadowRays_*`: `a descriptor read only as data` | 5 | Ray-traced shadow mask missing | open |
 | S4 | Mesh programs whose outputs pass D3D12's 32 KiB limit; emitted anyway (`lower.rs:4626`) | 71 | Undefined on the host. Faces were missing on driver 617.14 and are drawn on 621.40 | works by luck |
 | S5 | Outputs packed into one row with different interpolation modes | 45 | Validator refuses; driver takes them. Fire and foliage programs. Effect unknown | open |
 | S6 | `out of bound coord must be undef` | 3 | Validator refuses; mirror-reflection pixel programs. Effect unknown | open |
+
+### S2: the geometry programs (2026-11-26)
+
+All 195 geometry programs in the archive are `GS_VoxelizeGeneric`, and none translate: the
+translator has no geometry stage. The refusal at 0x44 (`s_load_dword s0, s[8:9], 0xb8`,
+user-data 0-1, a driver pointer, not a root parameter) is only the first thing met; the
+dword it loads is the program's base in the on-chip rings and only feeds LDS addresses.
+
+They are GFX10 legacy on-chip GS pipelines of three programs:
+
+- **Es**, in the `VS_VoxelizeGeneric` container next to its plain `Vs` (only the `Vs`
+  is translated today): fetches the vertex and writes its outputs to the ES-to-GS ring in
+  LDS (`ds_write`), not exports.
+- **Gs**: reads the triangle's three vertices from that ring (`ds_read` at offsets from
+  v0/v1), computes the face normal, projects onto the dominant axis (voxelization), writes
+  three vertices to the GS-to-VS ring with `s_sendmsg GS_OP_EMIT` after each, then `CUT`
+  and `GS_DONE`.
+- **Copy shader**, stored inside the Gs stage data: reads the GS-to-VS ring back and
+  exports `pos0` and `param0-3`.
+
+Stage data (decoded in `victory-shader/src/native.rs`, `StageIo::Es` and `StageIo::Gs`):
+the Es has the vertex layout. The Gs holds the copy shader's whole vertex record at +0x34
+and its vertex stage data at +0x88 (its outputs are the GS outputs), then ring dwords per
+primitive, most vertices (3 in all 195), dwords per vertex (20, or 16 in the 5 with three
+rows). In both rings, output row `r` channel `c` is dword `r * 4 + c` of the vertex's item;
+the copy shader reads them back exactly so. All 390 programs decode with that layout.
+
+Plan:
+
+1. [x] Decode the Es and Gs stage data and the copy shader (no translation changes: the
+   archive translates byte for byte as before).
+2. [ ] Translate the Es as the host vertex shader: ring writes become outputs by row.
+3. [ ] Translate the Gs as a `gs_6_6` geometry shader (the emitter `rect.rs` uses
+   exists): ring reads become `loadInput` by vertex and row, ring writes plus each emit
+   become `storeOutput` plus `emitStream`; the ring base load drops out.
+4. [ ] Pipelines: the title's VS/GS/PS pipeline made with the Es, the Gs and its pixel
+   shader; check the voxelization in a capture.
 
 ### S1: the 26 compute shaders (A1, 2026-11-26)
 
