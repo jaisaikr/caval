@@ -61,8 +61,10 @@ then what still looks wrong.
 
 - [ ] B1. 32-lane translation for the 26 compute programs that need 64-lane waves
       (water transmission, GPU particles, decal trails, hair shadows, effect clipping).
-      Tried: `VICTORY_WAVE_WIDE=1` loses the device through the two particle light-atlas
-      programs; without them it held (trial 2). Next: narrow it, then a longer run. *(S1)*
+      `VICTORY_WAVE_WIDE=1` with the two particle light-atlas programs excepted
+      (`VICTORY_WAVE_WIDE_EXCEPT`): stable, and the water right in game after two translator
+      fixes (trial 7). Left: make it the default (the exceptions built in), the two
+      `vfx_triangleClip` programs still refused, a longer run. *(S1)*
 - [ ] B2. The 195 `GS_VoxelizeGeneric` geometry programs (lighting voxelization). *(S2)*
 - [ ] B3. The 5 `CS_TraceShadowRays` programs. *(S3)*
 - [ ] B4. The 71 character mesh programs over D3D12's 32 KiB output limit: make them
