@@ -73,9 +73,30 @@ memory past slot 737,855, in a run from the start of free roam, driving:
 - No draw's own table reached them (`title slot past the host heap` never logged in nine
   runs): they are used by shaders that pick views from the heap by index. On a 2,097,152
   slot AMD heap all of them reach the host.
-- Not known yet: how many records are real views and how many null ones. If most are real,
-  the title's ~1.17 million filled slots do not fit in 1,000,000, and the fix is a
-  remapping, not a larger share. Next: count the records by kind.
+- **By kind** (`descriptor.rs`, `census`, every 30 s; a sample from steady free roam;
+  the other eight agree within ~20%):
+
+  | | Within the share (737,855) | Past it (507,329) |
+  |---|---|---|
+  | empty | 42,765 | 28,652 |
+  | real SRV | 37,964 | 31,442 |
+  | real UAV | 10,168 | 8,597 |
+  | real CBV | 58,871 | 66,264 |
+  | memory views (no resource object) | 261,100 | 200,325 |
+  | null SRV, UAV, CBV | 15,092 | 17,826 |
+  | stale records | 15 | 14 |
+  | **other**: not a record of ours | 311,880 | 154,209 |
+
+- **Distinct real views in the whole heap: 150,000 to 212,000**, against ~674,000 slots
+  holding one: the title keeps the same view in many slots. 57,000 to 69,000 distinct
+  real views sit past the share, and only 7,000 to 15,000 of them are also within it. So
+  **about 50,000 to 55,000 distinct views exist only where the host cannot see them**.
+- **They would fit.** 212,000 distinct views is far below 1,000,000. The fix is a
+  remapping: host slots given to distinct views, and the slot indices shaders pick
+  translated through a table, not the title's slot numbers used as host slot numbers.
+- **"Other" records** (466,000 slots) are bytes the runtime did not write: the title
+  copying or building descriptors itself. What they are, and whether the host shows them
+  anywhere, is not known yet; the same question applies within the share.
 
 ## Other platform pieces that touch the picture
 
