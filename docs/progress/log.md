@@ -3,6 +3,33 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (evening)
+
+**A2, metadata format.** Mapped the native-code pipelines' metadata
+(`docs/native-pipelines.md`): compute register block and resource table (checked against
+all 68 compute programs), graphics slots (pixel, vertex, mesh: checked), input layout,
+and part of the register block. All 64 lanes wide. Resource ids are register numbers:
+with all 105 root signatures the title creates, 145 of 264 pipelines have one that fits
+every entry, but the one in the description's word 0 fits only 55. 119 miss a few low
+registers that no root signature has.
+
+**Power cut** after the third dump finished: dump, repository and analysis intact.
+
+## 2026-11-26 (later)
+
+**Repository.** Pushed to a private `github.com/jaisaikr/caval` (`origin`); the
+original remote kept as `upstream`. Folder renamed to `caval`. Work branches:
+`progress-tracking`, `a2-pipeline-dump`.
+
+**Baseline tests.** All suites pass except two in `victory-gpu/src/indirect.rs`
+(`host_list_budget_starts_empty_at_each_submission`,
+`warp_batch_charges_every_execution`). They fail on `main` too, before any change here.
+
+**A2, the two pipeline creation methods.** Added `VICTORY_PIPELINE_DUMP` (diagnostics)
+and dumped 64 calls of each. Both take native GFX10 code plus a metadata format of
+their own, not shader containers; none of the 568 programs is in the containers we can
+read. Details in api-coverage.md, A1 and A2.
+
 ## 2026-11-26
 
 **Setup.** Built release and diagnostics builds (Rust 1.98.1, MSVC 2022). The game runs

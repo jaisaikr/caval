@@ -35,9 +35,17 @@ then what still looks wrong.
 
 - [ ] A1. Name the 6 compute shaders the live runs dropped and the 26 the offline pass
       refuses under 32-lane waves; note what each one draws. *(shaders.md, S1)*
-- [ ] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
+- [x] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
       creation slots, one each on pipeline state, command list, command queue), and what
       the title uses them for. *(api-coverage.md, A1-A5)*
+      Done for the two pipeline slots: graphics and compute pipelines from native GFX10
+      code plus a metadata format of their own, mapped in `docs/native-pipelines.md`.
+      Bindings are positional (a table at the offsets the metadata gives), so the root
+      signatures do not matter. Open there for graphics: output-to-input links, input
+      layout fields, depth, rasterizer and render target state.
+      The other three: command list `0x1a8` is ClearUnorderedAccessViewUint, called by
+      the FSR upscaler (to implement, C2); pipeline state `0x58`, a console-only method
+      also called by FSR; command queue `0xb8`, Suspend, at shutdown.
 - [ ] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*
 - [ ] A4. Take reference pictures: a capture per known visual bug, so a fix can be
@@ -57,7 +65,9 @@ then what still looks wrong.
 ### C. Graphics API
 
 - [ ] C1. Implement the two pipeline creation methods (116 calls a run go unanswered).
-- [ ] C2. Implement the three object methods.
+- [ ] C2. Implement the three object methods: ClearUnorderedAccessViewUint first (FSR's
+      resources are never cleared without it), then queue Suspend (`S_OK`), then find
+      out what pipeline state `0x58` is.
 - [ ] C3. View heap past the host's 1,000,000 slots: remap instead of cutting. *(L1)*
 - [ ] C4. Dynamic descriptor slots running out, which drops draws. *(L2)*
 - [ ] C5. Texture copy-back that cannot be tiled; buffer views off element boundaries;

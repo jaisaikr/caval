@@ -353,13 +353,16 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// pipeline, silently. What the descriptions hold is not known: the calls
 /// fail as they always did, with `out` null, and the first ones log the
 /// description's words and what its first word points at, so that the two
-/// methods can be written.
+/// methods can be written. The format is in `docs/native-pipelines.md`.
+/// With `VICTORY_PIPELINE_DUMP` set (diagnostics), the calls succeed instead,
+/// with a pipeline that draws nothing (`crate::pipeline::hand_out_native`),
+/// so that the root signatures the title binds with them can be seen.
 /// shortcut: not implemented. Answering `S_OK` here without making the
 /// pipeline would hand the title whatever its stack held as an object.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     desc: *const u8,
-    _iid: *const Iid,
+    iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -369,6 +372,13 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
+    #[cfg(all(windows, feature = "diagnostics"))]
+    dump_unknown_pipeline(SLOT, calls, desc);
+    #[cfg(all(windows, feature = "diagnostics"))]
+    if pipeline_dump_dir().is_some() {
+        return crate::pipeline::hand_out_native(SLOT, calls, iid, out);
+    }
+    let _ = iid;
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
@@ -397,6 +407,96 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         );
     }
     E_NOTIMPL
+}
+
+/// `VICTORY_PIPELINE_DUMP=<dir>` (diagnostics builds): saves what calls of
+/// the unknown pipeline methods pass, to decode the two methods outside the
+/// title. Kept: the first 64 calls of each method, then every 256th call and
+/// every graphics call with a third stage (`0x1c8`, word 13 set), up to 64
+/// of each. `<slot>-<n>.desc` is the description's first 64 words; for each
+/// word followed by one that reads as a size (1 byte to 1 MiB),
+/// `<slot>-<n>-w<k>.bin` is that many bytes at the address in word `k`, and
+/// for any other word that reads as an address, `<slot>-<n>-p<k>.bin` is the
+/// 256 bytes there. The root signature in word 0, if one of ours, is saved
+/// once as `root-<hash>.rts` (D3D12's serialized form, as the title passed
+/// it) and named in `<slot>-<n>.root`. Game-derived data: the folder must be
+/// outside the repository (`victory_core::ensure_outside_repo`).
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn pipeline_dump_dir() -> Option<&'static std::path::Path> {
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
+        if let Err(e) = victory_core::ensure_outside_repo(&dir) {
+            tracing::warn!(%e, "VICTORY_PIPELINE_DUMP refused");
+            return None;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(%e, dir = %dir.display(), "VICTORY_PIPELINE_DUMP: no folder");
+            return None;
+        }
+        tracing::info!(dir = %dir.display(), "unknown pipeline methods are dumped");
+        Some(dir)
+    })
+    .as_deref()
+}
+
+#[cfg(all(windows, feature = "diagnostics"))]
+fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let Some(dir) = pipeline_dump_dir() else { return };
+    if desc.is_null() {
+        return;
+    }
+    // Beyond the first 64: every 256th call, and calls with a third stage.
+    static SPACED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+    static THIRD: AtomicU32 = AtomicU32::new(0);
+    let side = usize::from(slot == 0x218);
+    let wanted = |count: &AtomicU32| count.fetch_add(1, Ordering::Relaxed) < 64;
+    let third_stage = || {
+        let mut word = [0u8; 8];
+        // SAFETY: arithmetic only; the read goes through the kernel.
+        let at = unsafe { desc.add(13 * 8) };
+        slot == 0x1c8 && crate::host::read_into(at, &mut word) && u64::from_le_bytes(word) != 0
+    };
+    let keep = calls <= 64
+        || (calls.is_multiple_of(256) && wanted(&SPACED[side]))
+        || (third_stage() && wanted(&THIRD));
+    if !keep {
+        return;
+    }
+    // As much of 512 bytes as can be read: the description may end a mapping.
+    let mut bytes = vec![0u8; 512];
+    if !crate::host::read_into(desc, &mut bytes) {
+        bytes.truncate(128);
+        if !crate::host::read_into(desc, &mut bytes) {
+            return;
+        }
+    }
+    let name = format!("{slot:03x}-{calls:05}");
+    let _ = std::fs::write(dir.join(format!("{name}.desc")), &bytes);
+    let words: Vec<u64> = bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    if let Some(root) = crate::root::blob_of(words[0] as This) {
+        let hash = crate::root::dump(root);
+        let _ = std::fs::write(dir.join(format!("{name}.root")), &hash);
+    }
+    let address = |w: u64| (0x1_0000..1 << 47).contains(&w);
+    for (k, pair) in words.windows(2).enumerate() {
+        let (at, len) = (pair[0], pair[1]);
+        if !address(at) {
+            continue;
+        }
+        let (file, size) = if (1..=1 << 20).contains(&len) {
+            (format!("{name}-w{k:02}.bin"), len as usize)
+        } else {
+            (format!("{name}-p{k:02}.bin"), 256)
+        };
+        let mut blob = vec![0u8; size];
+        if crate::host::read_into(at as *const u8, &mut blob) {
+            let _ = std::fs::write(dir.join(file), &blob);
+        }
+    }
 }
 
 /// The host device's state: the console's device is removed when the host's is

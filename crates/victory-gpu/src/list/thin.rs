@@ -449,6 +449,14 @@ plain! {
     SYNC sync = super::sync, (flags: u32, control: u32, address: u64, size: u64);
 }
 
+/// The title's SetPipelineState: noted on its thread for
+/// `crate::pipeline::native` (diagnostics), then written down.
+extern "system" fn title_set_pipeline(this: This, pipeline: This) {
+    #[cfg(feature = "diagnostics")]
+    crate::pipeline::native::note_pipeline(this, pipeline);
+    set_pipeline(this, pipeline);
+}
+
 const fn after(n: u64) -> u64 {
     Plain::END as u64 + n
 }
@@ -817,7 +825,7 @@ const MINE: [(usize, *const ()); 50] = [
     (22, scissors as *const ()),
     (23, blend_factor as *const ()),
     (24, stencil_ref as *const ()),
-    (25, set_pipeline as *const ()),
+    (25, title_set_pipeline as *const ()),
     (26, barrier as *const ()),
     (30, resolve_queries as *const ()),
     (32, heaps as *const ()),

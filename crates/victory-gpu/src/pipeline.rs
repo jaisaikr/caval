@@ -421,8 +421,91 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    /// From native code (device method 0x1c8 or 0x218): the method in the
+    /// high 32 bits, the call's number in the low ones; 0 for the others.
+    native: u64,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
+
+/// The native-code call a pipeline came from ([`Pipeline::native`]), if it
+/// is one of ours and came from one.
+pub(crate) fn native_of(this: This) -> Option<u64> {
+    if this.is_null() {
+        return None;
+    }
+    Some(pipeline(this).native).filter(|&n| n != 0)
+}
+
+/// Which root signatures the pipelines from native code are bound with
+/// (diagnostics, `VICTORY_PIPELINE_DUMP`): per title list, from the title's
+/// own calls (on its threads, before any recording is run), the root
+/// signatures and pipeline set last; each new pairing of a native-code
+/// pipeline with the root signature of its kind is written to `bound.txt`
+/// in the dump folder as `<method>-<call> <root signature hash>`.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) mod native {
+    use super::This;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Lists {
+        /// Title list → graphics root signature, compute root signature, pipeline.
+        set: HashMap<usize, [usize; 3]>,
+        written: HashSet<(u64, String)>,
+    }
+    static LISTS: Mutex<Option<Lists>> = Mutex::new(None);
+
+    pub(crate) fn note_root(list: This, compute: bool, root: This) {
+        note(list, |set| set[usize::from(compute)] = root as usize);
+    }
+
+    pub(crate) fn note_pipeline(list: This, pipeline: This) {
+        note(list, |set| set[2] = pipeline as usize);
+    }
+
+    fn note(list: This, change: impl FnOnce(&mut [usize; 3])) {
+        let Some(dir) = crate::device::pipeline_dump_dir() else { return };
+        let mut held = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+        let lists = held.get_or_insert_with(Lists::default);
+        let set = lists.set.entry(list as usize).or_default();
+        change(set);
+        let [graphics, compute, pipeline] = *set;
+        let Some(native) = super::native_of(pipeline as This) else { return };
+        let root = if native >> 32 == 0x218 { compute } else { graphics };
+        let Some(blob) = crate::root::blob_of(root as This) else { return };
+        let hash = crate::root::dump(blob);
+        if lists.written.insert((native, hash.clone())) {
+            use std::io::Write;
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("bound.txt"));
+            if let Ok(mut file) = file {
+                let _ = writeln!(file, "{:03x}-{:05} {hash}", native >> 32, native as u32);
+            }
+        }
+    }
+}
+
+/// Device methods 0x1c8 and 0x218, with `VICTORY_PIPELINE_DUMP` set
+/// (diagnostics): a pipeline with no shaders that is never made, so the
+/// title binds it and its draws and dispatches are dropped, as when the
+/// methods failed; it names the call it came from, for `native::note_*`.
+#[cfg(all(windows, feature = "diagnostics"))]
+pub(crate) fn hand_out_native(slot: usize, call: u32, iid: *const Iid, out: *mut This) -> HRESULT {
+    let host = Arc::new(make::Pending::never(
+        "from native code, not translated yet",
+        format!("native-{slot:03x}-{call}"),
+    ));
+    let pipeline = Box::new(Pipeline {
+        object: Object::new(&FUNCTIONS),
+        packet: [0; 8],
+        host,
+        builder: false,
+        shaders: Vec::new(),
+        bound: std::sync::atomic::AtomicBool::new(false),
+        native: (slot as u64) << 32 | u64::from(call),
+    });
+    object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
+}
 
 /// Stage names, in description order.
 const GRAPHICS_STAGES: [&str; 5] = ["vertex", "pixel", "domain", "hull", "geometry"];
@@ -590,6 +673,7 @@ fn hand_out(
         builder,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
+        native: 0,
     });
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }

@@ -25,6 +25,11 @@ Shaders are translated when the title creates a pipeline, from the bytes it
 passes, wherever it loaded them from (executable, archive, memory).
 Converting them ahead of time from files is only a warm-up.
 
+How pipeline objects are handed out, why draws without a host pipeline are
+dropped, and how root signatures and the two kinds of command list work:
+[runtime-pipelines-and-lists.md](runtime-pipelines-and-lists.md). Pipelines the
+title creates from native GPU code: [native-pipelines.md](native-pipelines.md).
+
 ## Crates
 
 | Crate | Role |

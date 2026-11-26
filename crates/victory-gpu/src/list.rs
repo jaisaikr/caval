@@ -1541,6 +1541,29 @@ static ALLOCATOR_FUNCTIONS: Table<24> = {
     Table(f)
 };
 
+/// The title's SetPipelineState on a list whose calls run at once: noted for
+/// `crate::pipeline::native` (diagnostics), then run. (Lists whose calls are
+/// written down note it in `thin`.)
+extern "system" fn title_set_pipeline(this: This, pipeline: This) {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::pipeline::native::note_pipeline(this, pipeline);
+    set_pipeline(this, pipeline);
+}
+
+/// The title's SetComputeRootSignature and SetGraphicsRootSignature: nothing
+/// to do on the host (the bindings follow the title's root parameters), but
+/// noted for `crate::pipeline::native` (diagnostics).
+extern "system" fn compute_root_signature(this: This, root: This) {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::pipeline::native::note_root(this, true, root);
+    let _ = (this, root);
+}
+extern "system" fn graphics_root_signature(this: This, root: This) {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    crate::pipeline::native::note_root(this, false, root);
+    let _ = (this, root);
+}
+
 extern "system" fn set_pipeline(this: This, pipeline: This) {
     crate::pipeline::bound(pipeline);
     #[cfg(windows)]
@@ -2276,11 +2299,11 @@ const METHODS: [(usize, *const ()); 52] = [
     (22, state::scissors as *const ()),           // 0xb0
     (23, state::blend_factor as *const ()),       // 0xb8
     (24, state::stencil_ref as *const ()),        // 0xc0
-    (25, set_pipeline as *const ()),              // 0xc8
+    (25, title_set_pipeline as *const ()),        // 0xc8
     (26, barrier as *const ()),                   // 0xd0
     (32, state::heaps as *const ()),              // 0x100
-    (33, ignored_state as *const ()),             // 0x108 compute root signature
-    (34, ignored_state as *const ()),             // 0x110 graphics root signature
+    (33, compute_root_signature as *const ()),    // 0x108
+    (34, graphics_root_signature as *const ()),   // 0x110
     (35, state::compute_table as *const ()),      // 0x118
     (36, state::graphics_table as *const ()),     // 0x120
     (37, state::compute_constant as *const ()),   // 0x128

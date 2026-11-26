@@ -133,6 +133,25 @@ impl Pending {
         }
     }
 
+    /// One that is never made: its draws and dispatches are dropped. For the
+    /// pipelines from native code (`super::hand_out_native`), which nothing
+    /// translates yet.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn never(why: &'static str, key: String) -> Pending {
+        Pending {
+            screen: false,
+            scene_input: false,
+            left_out: Some(why),
+            shaders: Vec::new(),
+            graphics: None,
+            queue_state: AtomicU8::new(NOT_QUEUED),
+            was_slow: AtomicBool::new(false),
+            made: OnceLock::new(),
+            key,
+            used: AtomicBool::new(false),
+        }
+    }
+
     pub(super) fn key(&self) -> &str {
         &self.key
     }
