@@ -122,9 +122,14 @@ memory past slot 737,855, in a run from the start of free roam, driving:
 - **They would fit.** 212,000 distinct views is far below 1,000,000. The fix is a
   remapping: host slots given to distinct views, and the slot indices shaders pick
   translated through a table, not the title's slot numbers used as host slot numbers.
-- **"Other" records** (466,000 slots) are bytes the runtime did not write: the title
-  copying or building descriptors itself. What they are, and whether the host shows them
-  anywhere, is not known yet; the same question applies within the share.
+- **"Other" records** (466,000 slots) are **free slots of the title's own descriptor
+  allocator**. `VICTORY_HEAP_SAMPLE=<dir>` (diagnostics, `descriptor.rs`, `sample_other`)
+  saved 4,096 of them, evenly spaced over the heap, whole 32-byte slots: in every one the
+  first dword is the next free slot, always the slot's own index plus one, and the other
+  seven dwords are zero. None is a hardware descriptor. The host showing them as no view
+  is right, and a remapping need not give them host slots.
+- So the slots really in use: ~383,000 within the share and ~324,000 past it (records of
+  ours, real or null), for 150,000 to 212,000 distinct real views.
 
 ## Other platform pieces that touch the picture
 

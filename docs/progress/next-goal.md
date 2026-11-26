@@ -52,8 +52,8 @@ then what still looks wrong.
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*
       Done: the host's share ends at 737,855, not 1,000,000. Past it, ~306,000 slots hold
       real views, ~50,000 distinct ones found nowhere within the share. The whole heap
-      holds 150,000-212,000 distinct real views: a remapping would fit. Open: 466,000
-      slots of "other" bytes the runtime did not write.
+      holds 150,000-212,000 distinct real views: a remapping would fit. The 466,000
+      slots of "other" bytes are free slots of the title's allocator (free-list links).
 - [ ] A4. Take reference pictures: a capture per known visual bug, so a fix can be
       checked against the same frame with `victory replay`. *(visual-bugs.md)*
 
