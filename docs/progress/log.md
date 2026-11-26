@@ -3,6 +3,20 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (night, CI and B2 step 1)
+
+**CI green (PR #8).** Clippy clean in both builds (the `check` job had ~40 errors over
+four crates, not the 5 named, as it stopped at the first crate); diagnostics-only code
+gated on the feature; the two `indirect.rs` tests written for `VICTORY_INDIRECT_REST=1`
+made independent of it.
+
+**B2 is a missing stage, not one refusal.** No geometry program translates. They are
+legacy on-chip GS pipelines: an Es (in the `VS_` container) writing an LDS ring, the Gs
+reading it and emitting three vertices to a second ring, and a copy shader exporting them.
+Their stage data is now decoded (`StageIo::Es`, `StageIo::Gs`), with the ring layout
+(row * 4 + channel dwords). Whole archive unchanged. Plan and layout in
+[shaders.md](shaders.md), S2.
+
 ## 2026-11-26 (night, water)
 
 **B1 water fixed, in game (trial 7).** Two translator bugs behind the water's black and dark
