@@ -92,7 +92,7 @@ needs an answer (`victory-gpu`). Tracked item by item in
 | Indirect execution: the console's argument formats and counts, clamped where the host needs it | done |
 | Command queues, fences, waits, timestamps (slot `0xb8` missing, called at shutdown) | partial |
 | Root signatures and the console's ways of binding (root descriptors, tables, constants, shaders picking views from the heap by index) | done |
-| Descriptor heaps the size the title asks for. The title wants 1,245,184 view slots; this GPU takes 1,000,000 and the rest read as empty | open |
+| Descriptor heaps the size the title asks for. The title wants 1,245,184 view slots; this GPU takes 1,000,000, the title's share ends at 737,855, and the title fills ~94% of the slots past it | open |
 | Enough dynamic descriptor slots that no draw is dropped | open: 3 drops seen in free roam |
 | Samplers, including the console's limits and static samplers | unknown |
 | Queries: occlusion, timestamps, pipeline statistics, with real results | open (upstream: "real queries missing") |

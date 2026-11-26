@@ -59,12 +59,52 @@ the pipeline state block.
 
 | Id | What | Log line | Effect | State |
 |---|---|---|---|---|
-| L1 | The title's view heap has 1,245,184 slots; NVIDIA takes 1,000,000 | `host view heap capped at 1000000; views past it read a null slot` | Slots past the cap read as empty. Which resources live there is not known yet | open |
+| L1 | The title's view heap has 1,245,184 slots; NVIDIA takes 1,000,000, of which the runtime keeps 262,144 for per-draw tables, so title slots from **737,855** on have no host slot (507,329, 41%) | `host view heap capped at 1000000; views past it read a null slot` | **The title fills them** (A3, below): ~477,000 hold a record in free roam. Shaders that pick those by index read null | open: the biggest known gap on NVIDIA |
 | L2 | Dynamic descriptor slots run out | `a draw whose descriptor table found no free slots is dropped` | A draw missing for a frame. 3 times in the runs, in free roam | open |
 | L3 | A texture written by a shader cannot be copied back to title memory | `a texture copied back could not be tiled e=Unsupported` | The title's CPU reads stale data. Once a run | open |
 | L4 | Buffer views that do not start on an element of their host copy | `buffer view not on an element of its host copy` | Unknown. 6 distinct offsets | open |
 | L5 | Constant buffer address not 256-byte aligned | `constant buffer not 256-byte aligned on the host` | Unknown. Once a run | open |
 | L6 | Video memory full (24 GB card, title built for a 10 GB console budget but our copies cost more) | `textures picked by index: the card has no room for more; they wait` | Textures stay at low detail | open, also a performance item |
+
+### L1: what the title keeps past the host's share (A3, 2026-11-26)
+
+Diagnostics scan (`descriptor.rs`, `past_host_heap`, every 10 s) of the title's heap
+memory past slot 737,855, in a run from the start of free roam, driving:
+
+| Title slots | Size | Holding a record, steady state |
+|---|---|---|
+| 737,855 to 999,999 | 262,145 | ~246,000 (94%) |
+| 1,000,000 to 1,245,183 | 245,184 | ~231,000 (94%) |
+
+- Highest slot used: 1,245,183, the last. The counts moved by thousands between scans:
+  the title rewrites these slots as it streams.
+- No draw's own table reached them (`title slot past the host heap` never logged in nine
+  runs): they are used by shaders that pick views from the heap by index. On a 2,097,152
+  slot AMD heap all of them reach the host.
+- **By kind** (`descriptor.rs`, `census`, every 30 s; a sample from steady free roam;
+  the other eight agree within ~20%):
+
+  | | Within the share (737,855) | Past it (507,329) |
+  |---|---|---|
+  | empty | 42,765 | 28,652 |
+  | real SRV | 37,964 | 31,442 |
+  | real UAV | 10,168 | 8,597 |
+  | real CBV | 58,871 | 66,264 |
+  | memory views (no resource object) | 261,100 | 200,325 |
+  | null SRV, UAV, CBV | 15,092 | 17,826 |
+  | stale records | 15 | 14 |
+  | **other**: not a record of ours | 311,880 | 154,209 |
+
+- **Distinct real views in the whole heap: 150,000 to 212,000**, against ~674,000 slots
+  holding one: the title keeps the same view in many slots. 57,000 to 69,000 distinct
+  real views sit past the share, and only 7,000 to 15,000 of them are also within it. So
+  **about 50,000 to 55,000 distinct views exist only where the host cannot see them**.
+- **They would fit.** 212,000 distinct views is far below 1,000,000. The fix is a
+  remapping: host slots given to distinct views, and the slot indices shaders pick
+  translated through a table, not the title's slot numbers used as host slot numbers.
+- **"Other" records** (466,000 slots) are bytes the runtime did not write: the title
+  copying or building descriptors itself. What they are, and whether the host shows them
+  anywhere, is not known yet; the same question applies within the share.
 
 ## Other platform pieces that touch the picture
 

@@ -33,8 +33,10 @@ then what still looks wrong.
 
 ### A. Know exactly what is missing (no code changes)
 
-- [ ] A1. Name the 6 compute shaders the live runs dropped and the 26 the offline pass
+- [x] A1. Name the 6 compute shaders the live runs dropped and the 26 the offline pass
       refuses under 32-lane waves; note what each one draws. *(shaders.md, S1)*
+      Done: five families; all keep 64 lanes for shared memory in diverging branches.
+      20 translate and validate with `VICTORY_WAVE_WIDE=1`, untried in the game.
 - [x] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
       creation slots, one each on pipeline state, command list, command queue), and what
       the title uses them for. *(api-coverage.md, A1-A5)*
@@ -46,15 +48,20 @@ then what still looks wrong.
       The other three: command list `0x1a8` is ClearUnorderedAccessViewUint, called by
       the FSR upscaler (to implement, C2); pipeline state `0x58`, a console-only method
       also called by FSR; command queue `0xb8`, Suspend, at shutdown.
-- [ ] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
+- [x] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*
+      Done: the host's share ends at 737,855, not 1,000,000. Past it, ~306,000 slots hold
+      real views, ~50,000 distinct ones found nowhere within the share. The whole heap
+      holds 150,000-212,000 distinct real views: a remapping would fit. Open: 466,000
+      slots of "other" bytes the runtime did not write.
 - [ ] A4. Take reference pictures: a capture per known visual bug, so a fix can be
       checked against the same frame with `victory replay`. *(visual-bugs.md)*
 
 ### B. Shaders
 
 - [ ] B1. 32-lane translation for the 26 compute programs that need 64-lane waves
-      (water transmission, GPU particles, effect clipping). *(S1)*
+      (water transmission, GPU particles, decal trails, hair shadows, effect clipping).
+      First: try `VICTORY_WAVE_WIDE=1` in the game for the 20 it translates. *(S1)*
 - [ ] B2. The 195 `GS_VoxelizeGeneric` geometry programs (lighting voxelization). *(S2)*
 - [ ] B3. The 5 `CS_TraceShadowRays` programs. *(S3)*
 - [ ] B4. The 71 character mesh programs over D3D12's 32 KiB output limit: make them
@@ -68,7 +75,9 @@ then what still looks wrong.
 - [ ] C2. Implement the three object methods: ClearUnorderedAccessViewUint first (FSR's
       resources are never cleared without it), then queue Suspend (`S_OK`), then find
       out what pipeline state `0x58` is.
-- [ ] C3. View heap past the host's 1,000,000 slots: remap instead of cutting. *(L1)*
+- [ ] C3. View heap past the host's share (slot 737,855): remap instead of cutting. The
+      distinct real views (~212,000 at most) fit; the shaders' slot indices need a
+      translation table. *(L1)*
 - [ ] C4. Dynamic descriptor slots running out, which drops draws. *(L2)*
 - [ ] C5. Texture copy-back that cannot be tiled; buffer views off element boundaries;
       constant buffers not 256-byte aligned. *(L3-L5)*
