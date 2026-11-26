@@ -90,7 +90,16 @@ shaders were dropped (the two `vfx_triangleClip` ones the wave-wide form cannot 
 against 6 in runs without the switch: the water light shaders ran. So the two light-atlas
 programs are the cause, as upstream found; one run, so not certain.
 
-Next: narrow the switch so the two light-atlas programs keep their current form
+**But the picture got worse** (seen in trial 2): water showed **black patches**, was not
+smooth, and had many rough edges. Particles and tyre tracks were not looked at. So the
+switch is not taken as it stands (correct before fast), even without the device loss.
+Suspects: the five `water_shading:CS_TransmissionVolumetrics*` programs, dropped before
+and running now, either translated wrong or reading views the host cannot see (L1); the
+rough edges possibly the four `sr_denoising:CS_TemporalResolve*` programs the switch
+re-translates, if they were not there before the switch. Each to be told apart by a run
+leaving that group out.
+
+Then: narrow the switch so the two light-atlas programs keep their current form
 (approximate local waves) and everything else the switch helps takes the wave-wide one;
 then a longer run, the boat mission among it, and a look at whether water, particles,
 hair shadows and decal trails show.

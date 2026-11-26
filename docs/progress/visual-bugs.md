@@ -14,6 +14,7 @@ each). A capture can be run again with `victory replay` to check a fix on the sa
 | V3 | Textures blurry or late | Free roam, driving | capture-3 | L6 (video memory full); prefetch held back under memory pressure (pagefile since raised) | recheck after pagefile change |
 | V4 | Objects missing for a frame | Free roam | none | L2 (descriptor slots run out) | open |
 | V5 | Water and underwater light | Boat mission | capture-1, capture-2 | S1 (three water transmission programs dropped) | open; needs a look at what is missing |
+| V7 | Water with black patches, not smooth, rough edges | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trial 2) only | none | the water transmission programs now running (S1), or their inputs past the host heap (L1); edges: the temporal resolve programs the switch re-translates (guess) | open; the switch stays off |
 | V6 | Trees, plants and far buildings flicker | Outdoors (README, upstream machine) | none | unknown | not yet seen here; watch for it |
 
 ## Closed
