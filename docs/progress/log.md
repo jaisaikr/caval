@@ -3,6 +3,16 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (night)
+
+**A1.** The 26 compute shaders refused on 32 lanes are five families (water volume light,
+GPU particles, decal trails, hair shadows, clipped effects), all held at 64 lanes by
+group-shared memory in diverging branches. 20 translate with `VICTORY_WAVE_WIDE=1`,
+offline. **A3.** The host's share of the view heap ends at slot 737,855, and the title
+fills ~94% of the 507,329 slots past it (~477,000) in free roam: views read as null by
+shaders that pick them by index. Probably the largest correctness gap on NVIDIA.
+**Runtime notes** in `docs/runtime-pipelines-and-lists.md`.
+
 ## 2026-11-26 (evening)
 
 **A2, metadata format.** Mapped the native-code pipelines' metadata

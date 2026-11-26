@@ -48,6 +48,8 @@ then what still looks wrong.
       Pipeline state, command list and command queue slots: not looked at yet.
 - [ ] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*
+      Mostly done: the host's share ends at 737,855, not 1,000,000, and ~94% of the slots
+      past it hold a record in free roam (~477,000). Left: how many are real views.
 - [ ] A4. Take reference pictures: a capture per known visual bug, so a fix can be
       checked against the same frame with `victory replay`. *(visual-bugs.md)*
 
