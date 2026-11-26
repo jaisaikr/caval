@@ -747,8 +747,12 @@ impl Player {
                 _ => gpu::to_props(p),
             }
         };
-        // Flags a replay has no use for: sharing, display, not zeroed.
-        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x1000;
+        // Flags a replay has no use for: sharing, display, not resident, not
+        // zeroed. The runtime makes memory "not resident" and brings it in
+        // with its own residency work, which a replay does not do: kept, the
+        // replay's first copy wrote memory that was not on the card and the
+        // device was lost (0x887A0006, RTX 3090).
+        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x800 | 0x1000;
         let used_by_buffers_only: HashSet<u32> = {
             let mut textures = HashSet::new();
             for r in &self.frame.resources {
