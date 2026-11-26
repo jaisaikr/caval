@@ -758,25 +758,6 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     Some(rename(blocks, p.wave64, p.vgprs))
 }
 
-/// As [`without_early_outs`], and also without the branches that only skip a
-/// region when no lane is left for it: an `s_cbranch_execz` whose target is
-/// where the skipped code ends up anyway (`if (c) { ... }` with nothing
-/// else leaving the region). Every lane then walks the region with EXEC
-/// clear for those that would have skipped it, and LDS accesses and
-/// exchanges inside it are in code every lane runs.
-/// The console takes such a branch only when no lane of the wave is left,
-/// and then its scalar code does not run: a branch is kept if the code
-/// after it could see that (a scalar register or SCC that the region
-/// changes and the join merges with the value from before; EXEC aside,
-/// which is empty either way). `None` if nothing changes.
-///
-/// `deep` looks closer at what the code after the branch can see. A scalar the region moves
-/// away and back (the compiler parks scalars in VGPR lanes around a branch and takes them
-/// back before the join, `unspill`) is the value it copies; a join nothing reads shows no
-/// one the difference (a restore of EXEC that the next one overwrites reads nothing); and
-/// the join may have other ways in (an inner branch that ends together with an outer one).
-/// That leaves out most of the skips of the title's large lighting programs, whose bodies
-/// are then code every lane runs.
 thread_local! {
     /// [`without_skips`] leaves out skips around first-lane counted loops too (the old way),
     /// for a program that translates no other way.
@@ -798,6 +779,25 @@ pub(crate) fn take_kept_for_loop() -> bool {
     KEPT_FOR_LOOP.with(|k| k.replace(false))
 }
 
+/// As [`without_early_outs`], and also without the branches that only skip a
+/// region when no lane is left for it: an `s_cbranch_execz` whose target is
+/// where the skipped code ends up anyway (`if (c) { ... }` with nothing
+/// else leaving the region). Every lane then walks the region with EXEC
+/// clear for those that would have skipped it, and LDS accesses and
+/// exchanges inside it are in code every lane runs.
+/// The console takes such a branch only when no lane of the wave is left,
+/// and then its scalar code does not run: a branch is kept if the code
+/// after it could see that (a scalar register or SCC that the region
+/// changes and the join merges with the value from before; EXEC aside,
+/// which is empty either way). `None` if nothing changes.
+///
+/// `deep` looks closer at what the code after the branch can see. A scalar the region moves
+/// away and back (the compiler parks scalars in VGPR lanes around a branch and takes them
+/// back before the join, `unspill`) is the value it copies; a join nothing reads shows no
+/// one the difference (a restore of EXEC that the next one overwrites reads nothing); and
+/// the join may have other ways in (an inner branch that ends together with an outer one).
+/// That leaves out most of the skips of the title's large lighting programs, whose bodies
+/// are then code every lane runs.
 pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     let loose = LOOSE_SKIPS.with(|l| l.get());
     let n = p.blocks.len();

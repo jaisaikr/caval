@@ -430,6 +430,12 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
 }
 
 /// Emits a program whose earlier stages already ran.
+/// The programs `VICTORY_WAVE_WIDE` leaves on their old forms unless
+/// `VICTORY_WAVE_WIDE_EXCEPT` says otherwise: `ptx_prerender:ptfx_CS_lightAtlas_Sprite` and
+/// `_Trail` (container digests), which lose the device in their wave-wide form (runs 121-124,
+/// B1 trial 1).
+pub const DEFAULT_WIDE_EXCEPT: [&str; 2] = ["92328756091f4dd762494dc07e8d80ac", "cba79ed7e1b4e5273fa4895a502cef0a"];
+
 pub fn emit(
     c: &Container,
     native: &NativeProgram,
@@ -612,30 +618,25 @@ fn emit_forms(
                 }
             }
         }
-        // Off unless asked for (`VICTORY_WAVE_WIDE=1`), for a console wave run as two host
+        // On unless turned off (`VICTORY_WAVE_WIDE=0`), for a console wave run as two host
         // waves: this form puts group barriers inside branches and loops, and runs 121-124
         // lost the card in a submission of two programs that had just moved to it
-        // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`). The 32-lane programs' form below, which
-        // has no barrier, stays on.
+        // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`, B1 trial 1 again): those two keep their
+        // old forms ([`DEFAULT_WIDE_EXCEPT`]). With them excepted, B1 trials 6 and 7
+        // (2026-11-26) ran without a device loss and with the water right. The 32-lane
+        // programs' form below, which has no barrier, stays on either way.
         let wide_option = std::env::var_os("VICTORY_WAVE_WIDE");
-        // Both archived kernels use one logical wave per group and have
-        // validated wave32 PSOs on RTX. Explicit policy wins.
-        let scene_kernel = matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64)
-            && matches!(
-                c.digest,
-                [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
-                    | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
-            );
         // `VICTORY_WAVE_WIDE_EXCEPT=<digest>,...`: programs that keep the forms they
         // have without the switch, by their container's 16-byte digest in 32 hex
         // digits (`DXBC` header bytes 4 to 20; `victory translate` with
         // `VICTORY_DUMP_MATCH=<dir>;#<hash>` writes a container out to read it from).
-        // For trying the switch without the programs it is known to break.
+        // Unset: [`DEFAULT_WIDE_EXCEPT`]; `none`: no program.
         let excepted = || {
             static EXCEPT: std::sync::OnceLock<Vec<[u8; 16]>> = std::sync::OnceLock::new();
             EXCEPT
                 .get_or_init(|| {
-                    let value = std::env::var("VICTORY_WAVE_WIDE_EXCEPT").unwrap_or_default();
+                    let value = std::env::var("VICTORY_WAVE_WIDE_EXCEPT")
+                        .unwrap_or_else(|_| DEFAULT_WIDE_EXCEPT.join(","));
                     value
                         .split(',')
                         .filter_map(|d| {
@@ -652,7 +653,7 @@ fn emit_forms(
                 })
                 .contains(&c.digest)
         };
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1") && !excepted();
+        let wide_on = wide_option.as_ref().is_none_or(|v| v != "0") && !excepted();
         if why && excepted() {
             eprintln!("WAVE64-RETRY wave-wide branches: excepted by VICTORY_WAVE_WIDE_EXCEPT");
         }
