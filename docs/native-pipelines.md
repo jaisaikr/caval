@@ -17,9 +17,9 @@ of them is among the native programs of the containers in `shaders.rpf`, the exe
 opcode known, ending in `s_endpgm`. It opens with three `v_nop`s, each followed by a
 32-bit literal (container programs open with two `v_nop`s and no literals).
 
-Wave size: not stored where found so far. From the code's exec-mask instructions, compute
+Wave size: 64 lanes, as far as the code shows; see the graphics section. From the code's exec-mask instructions, compute
 programs are 64 lanes wide where it shows (19 programs, none 32; 42 do not show).
-Graphics: 37 show 64 lanes, 1 shows 32.
+Graphics: see below.
 
 ## 0x218: compute
 
@@ -93,16 +93,71 @@ Static samplers are built in the code (literal sampler words), not listed.
 
 ## 0x1c8: graphics
 
-Description (**seen**): word 0 root signature; 1-2 a 0x184-0x200-byte block (pipeline
-state, **guess**); 3-4 a 0x50-0xbc-byte block starting with a 32-bit hash; then up to
-three stages, each code (pointer, size) then metadata (pointer, size); an empty stage is
-two (0, 0) pairs. Not mapped further yet.
+64 distinct pipelines in the dump.
+
+Description, 8-byte words (**checked** for slots 1 and 2):
+
+| Words | Holds |
+|---|---|
+| 0 | root signature |
+| 1, 2 | register block "A" (0x184-0x200 bytes) |
+| 3, 4 | input layout "B" (0x50-0xbc bytes) |
+| 5-8 | slot 1: **pixel shader** code, metadata. 60 of 64 (exports colour, interpolates) |
+| 9-12 | slot 2: **vertex shader** code, metadata. 64 of 64 (exports position; 4 depth-only with no parameters and no pixel shader) |
+| 13-16 | slot 3: empty in all 64. A logged later call had slot 3 filled and slot 2 empty: **mesh shader, guess**. No example dumped yet (only the first 64 calls are kept) |
+
+An empty slot is two (0, 0) pairs.
+
+### Stage metadata
+
+The compute format with a 16-byte header: `2`, block size - 0x0c, a varying word, then
+`0x?440` in the low 16 bits and the tag-0x41 count in the high 16. Entries as for compute;
+a constant buffer's `flags` is `0x804` in the vertex shader (compute: `0x404`).
+
+The low 16 bits are `0x8440` or `0x0440`; what bit 15 means is not known (it does not
+follow the wave size).
+
+### Input layout "B"
+
+**seen**: a 32-bit hash, then fields including the vertex stride (`0x1c` for a 28-byte
+vertex), element entries, and the semantic names in plain text (`POSITION`, `COLOR`,
+`TEXCOORD`). The vertex shader's buffer loads match: three floats at offset 0, four
+8-bit channels (`8_8_8_8_UNORM`) at 24. Field layout not mapped yet.
+
+The vertex shader reaches its vertex buffer through a descriptor pointer that is not in
+its metadata: built by the runtime from the input layout and the bound vertex buffers
+(**guess**).
+
+### Register block "A"
+
+Register values of the pipeline (GFX10 names). Found by comparing every word of the 64
+blocks with what the code does:
+
+| Offset | Register | Confidence |
+|---|---|---|
+| 0x38, 0x3c | `SPI_SHADER_PGM_RSRC1_PS`, `RSRC2_PS` | seen: same shape as compute's; user SGPR count fits the code (primitive mask in the next SGPR) |
+| 0x4c, 0x50 | `SPI_SHADER_PGM_RSRC1` and `RSRC2` of the vertex stage | seen: zero when slot 2 is empty |
+| 0x5c | number of pixel shader inputs (`SPI_PS_IN_CONTROL`, `NUM_INTERP`) | **checked**: equals the attributes the code interpolates, in all 64 |
+| 0x84 | `SPI_VS_OUT_CONFIG` | **checked**: `(parameters - 1) << 1`; `0x80` (no parameter export) for the 4 depth-only pipelines |
+| 0xa0 | `VGT_SHADER_STAGES_EN` | seen: the 32-lane bits are clear |
+| 0xd0-0xec | `CB_BLEND0_CONTROL` to `CB_BLEND7_CONTROL` | seen: `0x80000000` blending off; `0xe5010504` reads as an ordinary alpha blend |
+| 0x100-0x11c | eight words, one per render target (**guess**: formats or export state) | seen: `0x06000600` in all eight with no pixel shader |
+
+Not found yet: the link from each vertex output to each pixel input
+(`SPI_PS_INPUT_CNTL_n`), depth-stencil, rasterizer and render-target format state.
+
+### Wave size
+
+All these pipelines are 64 lanes wide: every program whose exec-mask instructions show a
+width shows 64 (40 pixel shaders; vertex shaders show none), and the stage enables'
+32-lane bits are clear. A 32-lane program counted earlier was a neighbouring record in
+memory, not one of these. On a 32-lane GPU they need the translator's 64-lane forms
+(see `docs/progress/shaders.md`, S1).
 
 ## What a translation needs that is still unknown
 
-- Wave size, for graphics (one 32-lane program seen) and to confirm compute is 64.
-- Graphics: which stage each slot is, the stage inputs and outputs, and the pipeline
-  state block.
+- Graphics: the vertex output to pixel input links, the input layout's fields, depth,
+  rasterizer and render target state in block A, and a mesh shader example (slot 3).
 - Header word 0x08 and the 0x42 entries' third byte.
 - Whether the `id` reading holds against the root signatures the title passes.
 
