@@ -12,14 +12,39 @@ the list grows as more of the game is played.
 
 | Id | Object | Slot | Calls | What it is | Effect | State |
 |---|---|---|---|---|---|---|
-| A1 | device, pipeline creation | `0x1c8` | up to 16,384 a run | not identified yet | "the title goes without this pipeline" | open |
-| A2 | device, pipeline creation | `0x218` | up to 2,048 a run | not identified yet | same | open |
+| A1 | device, pipeline creation | `0x1c8` | up to 16,384 a run | Graphics pipeline from native GFX10 code (see below) | "the title goes without this pipeline" | identified; format partly decoded |
+| A2 | device, pipeline creation | `0x218` | up to 2,048 a run | Compute pipeline from native GFX10 code (see below) | same | identified; format partly decoded |
 | A3 | pipeline state | `0x58` | once a run | not identified yet | unknown | open |
 | A4 | command list | `0x1a8` | once a run | not identified yet | unknown | open |
 | A5 | command queue | `0xb8` | once, at shutdown | not identified yet | probably none | open |
 
 A1 and A2 are the first to look at: they are pipeline creations, called thousands of
 times, and each one is a pipeline the title then draws nothing with.
+
+### A1 and A2: what the descriptions hold (2026-11-26)
+
+Dumped with `VICTORY_PIPELINE_DUMP=<dir>` (diagnostics build, `device.rs`): the first 64
+calls of each, 568 code blocks. Neither method takes a shader container. Both take the
+console's GPU code directly:
+
+| Method | Description, in 64-bit words |
+|---|---|
+| `0x1c8` graphics | 0 root signature; 1-2 a 0x184-0x200-byte block (pipeline state, guess); 3-4 a 0x50-0xbc-byte block starting with a 32-bit hash; then per stage, up to three: code (pointer, size), metadata (pointer, size). An empty stage is (0, 0) twice |
+| `0x218` compute | 0 root signature; 1-2 a 0x1c-byte block; 3-4 a 0x14-byte block starting with a 32-bit hash; 5-6 code; 7-8 metadata; 9-10 two pointers into what looks like a hash table; 11 a 64-bit hash. 12 words, and the title keeps them in arrays |
+
+- Every code block decodes with our GFX10 decoder as a complete program ending in
+  `s_endpgm`, every opcode known. Each opens with three `v_nop`s carrying 32-bit literals
+  (container programs open with two).
+- None of the 568 matches any of the 25,580 native programs in the containers we can
+  read, by bytes or by instruction sequence. They probably come from the compressed
+  archives. So the existing container translation cannot be reused by lookup.
+- The metadata blocks are a format of their own: a header with the block size less
+  0x14 and a count that grows by one per 0x40 bytes, then entries. Not mapped yet.
+
+To implement them, the translator needs a `NativeProgram` built from code plus this
+metadata instead of from a container's record: stage, wave size, register counts, user
+data layout (root signature to SGPRs), used resources, and for graphics the stage I/O and
+the pipeline state block.
 
 ## Host limits that cut what the title asks for
 

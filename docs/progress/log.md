@@ -3,6 +3,21 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (later)
+
+**Repository.** Pushed to a private `github.com/jaisaikr/caval` (`origin`); the
+original remote kept as `upstream`. Folder renamed to `caval`. Work branches:
+`progress-tracking`, `a2-pipeline-dump`.
+
+**Baseline tests.** All suites pass except two in `victory-gpu/src/indirect.rs`
+(`host_list_budget_starts_empty_at_each_submission`,
+`warp_batch_charges_every_execution`). They fail on `main` too, before any change here.
+
+**A2, the two pipeline creation methods.** Added `VICTORY_PIPELINE_DUMP` (diagnostics)
+and dumped 64 calls of each. Both take native GFX10 code plus a metadata format of
+their own, not shader containers; none of the 568 programs is in the containers we can
+read. Details in api-coverage.md, A1 and A2.
+
 ## 2026-11-26
 
 **Setup.** Built release and diagnostics builds (Rust 1.98.1, MSVC 2022). The game runs
