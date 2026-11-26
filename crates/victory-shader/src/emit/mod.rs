@@ -941,7 +941,7 @@ fn emit_program(
         };
     }
     // (DexNom/VIctory 5f4c3df4.)
-    if native.stage == HwStage::Vs
+    if matches!(native.stage, HwStage::Vs | HwStage::Es)
         && let Some(psv) = c.part(FourCC::PSV0)
     {
         vertex_output_interpolation(psv.data, &mut outputs)?;

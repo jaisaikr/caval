@@ -568,7 +568,7 @@ fn translate_programs(container: &Container, programs: Vec<NativeProgram>, examp
                         None
                     }
                 };
-                let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps);
+                let graphics = matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Es);
                 let compute = p.stage == HwStage::Cs;
                 let mut raised = None;
                 if graphics || compute || p.stage == HwStage::Ms {
@@ -706,7 +706,7 @@ fn check(
     }
     if let Some((h, stub_ps)) = &checks.host {
         let made = match shader.stage {
-            HwStage::Vs => h.pipeline(&shader, stub_ps).map(drop),
+            HwStage::Vs | HwStage::Es => h.pipeline(&shader, stub_ps).map(drop),
             HwStage::Cs => h.compute_pipeline(&shader).map(drop),
             HwStage::Ms => h.mesh_pipeline(&shader, stub_ps).map(drop),
             _ => host::stub_vs(&shader).and_then(|vs| h.pipeline(&vs, &shader).map(drop)),
