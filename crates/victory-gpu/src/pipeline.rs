@@ -429,6 +429,7 @@ const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
 /// The native-code call a pipeline came from ([`Pipeline::native`]), if it
 /// is one of ours and came from one.
+#[cfg(feature = "diagnostics")]
 pub(crate) fn native_of(this: This) -> Option<u64> {
     if this.is_null() {
         return None;
