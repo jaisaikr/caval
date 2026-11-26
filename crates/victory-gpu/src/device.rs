@@ -353,13 +353,16 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// pipeline, silently. What the descriptions hold is not known: the calls
 /// fail as they always did, with `out` null, and the first ones log the
 /// description's words and what its first word points at, so that the two
-/// methods can be written.
+/// methods can be written. The format is in `docs/native-pipelines.md`.
+/// With `VICTORY_PIPELINE_DUMP` set (diagnostics), the calls succeed instead,
+/// with a pipeline that draws nothing (`crate::pipeline::hand_out_native`),
+/// so that the root signatures the title binds with them can be seen.
 /// shortcut: not implemented. Answering `S_OK` here without making the
 /// pipeline would hand the title whatever its stack held as an object.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     desc: *const u8,
-    _iid: *const Iid,
+    iid: *const Iid,
     out: *mut This,
 ) -> HRESULT {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -371,6 +374,11 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
     }
     #[cfg(all(windows, feature = "diagnostics"))]
     dump_unknown_pipeline(SLOT, calls, desc);
+    #[cfg(all(windows, feature = "diagnostics"))]
+    if pipeline_dump_dir().is_some() {
+        return crate::pipeline::hand_out_native(SLOT, calls, iid, out);
+    }
+    let _ = iid;
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
