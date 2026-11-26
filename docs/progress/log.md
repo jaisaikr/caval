@@ -3,6 +3,18 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-27 (B2 step 2)
+
+**CI fully green** with PR #10: the depth-bounds test now keeps the depth test on (always
+passing), as WARP, CI's renderer, skips depth bounds with it off.
+
+**B2 step 2: the export stages translate.** All 195 `VS_VoxelizeGeneric` Es programs emit as
+host vertex shaders, validate and get a pipeline; nothing else in the archive changes. Ring
+writes become outputs (through an array of the invocation's own), the merged-wave EXEC
+prologue is patched out. Checked in the DXIL of one: the position through the matrix with
+w 1 into dwords 0-3, the coordinate into 4-5, both stored as the container's outputs.
+Details in [shaders.md](shaders.md), S2.
+
 ## 2026-11-26 (night, CI and B2 step 1)
 
 **CI green (PR #8).** Clippy clean in both builds (the `check` job had ~40 errors over

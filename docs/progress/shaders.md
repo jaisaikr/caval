@@ -26,7 +26,7 @@ that hold shaders, 26,599 containers, 26,177 programs after duplicates.
 | Vertex and pixel | 14,259 | 14,259 | 14,232 | 14,259 |
 | Mesh | 8,765 | 8,765 | 8,673 | 8,765 |
 | Compute | 2,763 | 2,732 | 2,732 | 2,732 |
-| Geometry (and their vertex stages) | 195 + 195 | 0 | - | - |
+| Geometry (and their export stages) | 195 + 195 | 0 + 195 | 0 + 195 | 0 + 195 |
 
 Not emitted: 231. Emitted but refused by the validator: 119. The driver built a pipeline
 for every emitted program, validated or not.
@@ -36,7 +36,7 @@ for every emitted program, validated or not.
 | Id | What | Count | Effect | State |
 |---|---|---|---|---|
 | S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, GPU particles, decal trails, hair shadows, clipped effects | open; 20 translate with `VICTORY_WAVE_WIDE=1` (below) |
-| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; stage data decoded (step 1 of 4) |
+| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; stage data decoded, export stages translate (steps 1-2 of 4) |
 | S3 | `shadowmask:CS_TraceShadowRays_*`: `a descriptor read only as data` | 5 | Ray-traced shadow mask missing | open |
 | S4 | Mesh programs whose outputs pass D3D12's 32 KiB limit; emitted anyway (`lower.rs:4626`) | 71 | Undefined on the host. Faces were missing on driver 617.14 and are drawn on 621.40 | works by luck |
 | S5 | Outputs packed into one row with different interpolation modes | 45 | Validator refuses; driver takes them. Fire and foliage programs. Effect unknown | open |
@@ -72,7 +72,14 @@ Plan:
 
 1. [x] Decode the Es and Gs stage data and the copy shader (no translation changes: the
    archive translates byte for byte as before).
-2. [ ] Translate the Es as the host vertex shader: ring writes become outputs by row.
+2. [x] Translate the Es as the host vertex shader: ring writes become outputs by row.
+   Its LDS writes go to an array of the invocation's own (`ring`, dword `(address / 4)
+   mod item`: items follow each other, whatever the lane), stored as outputs where it
+   hands over to the GS half (`s_setpc_b64`); the `s_barrier` before it is dropped. The
+   merged-wave EXEC prologue (EXEC from the half's thread count in s3) is patched out in
+   both halves (`native::merged_exec_writes`): on the host every lane runs. System VGPRs
+   are the vertex program's moved by the GS's five (vertex id v5, instance id v8). All 195
+   emit, validate and get a pipeline; the rest of the archive is unchanged.
 3. [ ] Translate the Gs as a `gs_6_6` geometry shader (the emitter `rect.rs` uses
    exists): ring reads become `loadInput` by vertex and row, ring writes plus each emit
    become `storeOutput` plus `emitStream`; the ring base load drops out.

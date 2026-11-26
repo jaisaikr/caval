@@ -232,6 +232,10 @@ pub(crate) struct Shader {
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     lds: Option<V>,
+    /// An export stage's vertex item in the ES-to-GS ring, in dwords: its
+    /// LDS writes go to [`Shader::ring`] instead of shared memory.
+    pub ring_dwords: u32,
+    ring: Option<V>,
     main: V,
     pub entry: usize,
 }
@@ -285,6 +289,8 @@ impl Shader {
             wave_size: None,
             lds_dwords: 0,
             lds: None,
+            ring_dwords: 0,
+            ring: None,
             main,
             entry,
         }
@@ -299,6 +305,18 @@ impl Shader {
         let arr = self.m.array(self.lds_dwords, self.t.i32);
         let g = self.m.global("lds", arr, 3);
         self.lds = Some(g);
+        g
+    }
+
+    /// The invocation's own ring item: `[ring_dwords x i32]`, memory of
+    /// its own (each host invocation is one vertex).
+    pub fn ring(&mut self) -> V {
+        if let Some(g) = self.ring {
+            return g;
+        }
+        let arr = self.m.array(self.ring_dwords, self.t.i32);
+        let g = self.m.private_global("ring", arr);
+        self.ring = Some(g);
         g
     }
 

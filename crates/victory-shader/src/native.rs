@@ -205,9 +205,17 @@ pub struct NativeProgram {
 impl NativeProgram {
     /// The code with each render target's export patched for its full
     /// 32-bit format, so exports carry the shader's values unconverted (as
-    /// the console does at pipeline creation for that format).
+    /// the console does at pipeline creation for that format). In a half of
+    /// a merged ES-GS wave, the prologue that sets EXEC from the half's
+    /// thread count is left out ([`merged_exec_writes`]): on the host each
+    /// invocation is one vertex or one primitive, every lane runs.
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
+        if matches!(self.stage, HwStage::Es | HwStage::Gs) {
+            for at in merged_exec_writes(&code, self.stage) {
+                code[at..at + 4].copy_from_slice(&S_NOP.to_le_bytes());
+            }
+        }
         if let StageIo::Ps { patches, .. } = &self.io {
             for p in patches {
                 let at = p.offset as usize * 4;
@@ -218,6 +226,45 @@ impl NativeProgram {
         }
         code
     }
+}
+
+/// `s_nop 0`.
+const S_NOP: u32 = 0xBF80_0000;
+
+/// The byte offsets of the two EXEC writes of a merged ES-GS half's
+/// prologue, if the code has it (in its first 64 dwords):
+///
+/// ```text
+/// s_bfe_i32     sN, s3, lit(0x80000)   (the ES count; 0x80008 the GS's)
+/// s_bfm_b64     exec, sN, 0
+/// s_cmp_eq_u32  sN, 64
+/// s_cselect_b64 exec, -1, exec
+/// ```
+fn merged_exec_writes(code: &[u8], stage: HwStage) -> Vec<usize> {
+    let field = match stage {
+        HwStage::Es => 0x0008_0000,
+        HwStage::Gs => 0x0008_0008,
+        _ => return Vec::new(),
+    };
+    let words: Vec<u32> = code
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(64)
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    for (i, w) in words.windows(5).enumerate() {
+        let n = w[0] >> 16 & 0x7f;
+        if w[0] & 0xFF80_FFFF == 0x9400_FF03
+            && w[1] == field
+            && w[2] == 0x92FE_8000 | n
+            && w[3] == 0xBF06_C000 | n
+            && w[4] == 0x85FE_7EC1
+        {
+            return vec![4 * (i + 2), 4 * (i + 4)];
+        }
+    }
+    Vec::new()
 }
 
 /// What a semantic is, as the stage data names it.
@@ -1291,6 +1338,42 @@ mod tests {
         };
         assert_eq!((inputs.len(), inputs[0].vgpr, inputs[0].mask), (1, 9, 7));
         assert_eq!(outputs.iter().map(|o| (o.usage, o.row)).collect::<Vec<_>>(), [(Usage::Other(0), 0), (Usage::Generic, 1)]);
+    }
+
+    /// The EXEC prologue of a merged half, as the title's export and
+    /// geometry programs open (with their own SGPR), is found only whole
+    /// and only with its own stage's thread count.
+    #[test]
+    fn finds_the_merged_exec_prologue() {
+        let code = |n: u32, field: u32| -> Vec<u8> {
+            [0xBFA0_0003, 0x9400_FF03 | n << 16, field, 0x92FE_8000 | n, 0xBF06_C000 | n, 0x85FE_7EC1, 0xBF81_0000]
+                .iter()
+                .flat_map(|w: &u32| w.to_le_bytes())
+                .collect()
+        };
+        assert_eq!(merged_exec_writes(&code(23, 0x0008_0000), HwStage::Es), [12, 20]);
+        assert_eq!(merged_exec_writes(&code(0, 0x0008_0008), HwStage::Gs), [12, 20]);
+        // The other stage's count, another stage, another register.
+        assert!(merged_exec_writes(&code(0, 0x0008_0000), HwStage::Gs).is_empty());
+        assert!(merged_exec_writes(&code(23, 0x0008_0000), HwStage::Vs).is_empty());
+        let mut other = code(23, 0x0008_0000);
+        other[16..20].copy_from_slice(&0xBF06_C016u32.to_le_bytes());
+        assert!(merged_exec_writes(&other, HwStage::Es).is_empty());
+        // Patched: the two writes become s_nop, nothing else moves.
+        let p = NativeProgram {
+            stage: HwStage::Es,
+            wave64: false,
+            vgprs: 16,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: StageIo::None,
+            code: code(23, 0x0008_0000),
+        };
+        let patched = p.patched_code();
+        assert_eq!(patched.len(), p.code.len());
+        assert_eq!(patched[12..16], S_NOP.to_le_bytes());
+        assert_eq!(patched[20..24], S_NOP.to_le_bytes());
+        assert_eq!(patched[16..20], p.code[16..20]);
     }
 
     #[test]

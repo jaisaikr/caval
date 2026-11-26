@@ -70,6 +70,10 @@ pub enum Input {
     MeshGroup,
     /// Mesh: s3, the wave's index in the group in bits 24-27.
     MergedWaveInfo,
+    /// Export stage: s3, the merged wave's info. The code sets EXEC from
+    /// its ES thread count (bits 0-7) and places its ring items after
+    /// those of the waves before it (bits 24-27).
+    ExportWaveInfo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +230,28 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
                 }
             }
             (loaded, &[][..], &outputs[..])
+        }
+        // The export half of a merged ES-GS wave: the GS's five VGPRs
+        // first (vertex offsets, primitive id, invocation id), then the
+        // vertex stage's own (as a vertex program's, v0-v3 moved to v5-v8),
+        // then what the fetch shader loads.
+        (StageIo::Es { inputs, .. }, HwStage::Es) => {
+            let mut loaded = vec![
+                (Reg::V(5), Input::VertexId),
+                (Reg::V(7), Input::PrimitiveId),
+                (Reg::V(8), Input::InstanceId),
+                (Reg::S(3), Input::ExportWaveInfo),
+            ];
+            for i in inputs {
+                for channel in (0..4).filter(|c| i.mask >> c & 1 != 0) {
+                    let input = Input::Attribute {
+                        row: i.row,
+                        channel,
+                    };
+                    loaded.push((Reg::V(i.vgpr + channel), input));
+                }
+            }
+            (loaded, &[][..], &[][..])
         }
         // Compute: thread ids in v0-v2, group ids and the group info in the
         // SGPRs after the user data.

@@ -1414,6 +1414,11 @@ impl<'a> Lower<'a> {
         let mut exchange: Option<(u32, bool, Vec<bool>)> = None;
         // a console wave64 program in host waves of 32: the LDS dword of `wave_base`'s counter
         let mut halves: Option<u32> = None;
+        // An export stage writes its vertex to the ES-to-GS ring: row r,
+        // channel c at dword r * 4 + c of its item, one item per lane.
+        if let StageIo::Es { outputs, .. } = &x.native.io {
+            s.ring_dwords = 4 * outputs.iter().map(|o| u32::from(o.row) + 1).max().unwrap_or(1);
+        }
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -1718,7 +1723,7 @@ impl<'a> Lower<'a> {
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
-                HwStage::Ps | HwStage::Vs => MaskData::Host,
+                HwStage::Ps | HwStage::Vs | HwStage::Es => MaskData::Host,
                 _ => MaskData::None,
             },
             mask_ok: false,
@@ -2565,6 +2570,10 @@ impl<'a> Lower<'a> {
                 let n = self.s.m.i32(self.x.mesh_stride);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Mul, g, n));
             }
+            // One vertex an invocation: a wave of 64 ES threads (EXEC all
+            // lanes: the code compares the count with 64), wave 0 (its ring
+            // items from the start).
+            Input::ExportWaveInfo => return Val::I32(self.s.m.i32(64)),
             Input::MergedWaveInfo => {
                 // shortcut: only the wave index (bits 24-27) is set; the
                 // console's other bits (lane counts) are read by no program.
@@ -4997,18 +5006,31 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg), r, guard);
             return Ok(());
         }
-        if self.s.lds_dwords == 0 {
+        let ring = self.s.ring_dwords;
+        if ring > 0 && !name.starts_with("ds_write") {
+            return Err("an export stage's LDS access other than a ring write");
+        }
+        if self.s.lds_dwords == 0 && ring == 0 {
             return Err("LDS the program does not allocate");
         }
         let a = self.vgprs(inst, addr.as_ref().ok_or("an LDS address")?, 1)?[0];
         // shortcut: LDS addresses are taken as dword-aligned and in bounds
         // (out-of-bounds console accesses read 0 and drop writes).
+        // An export stage's ring write lands in its own item: its items
+        // follow each other, so the dword in the item is the address in
+        // dwords modulo the item's size, whatever the lane and the wave.
         let dword = |l: &mut Self, bytes: u32| -> V {
             let c = l.cur;
             let o = l.s.m.i32(bytes);
             let at = l.s.m.bin(c, Bin::Add, a, o);
             let two = l.s.m.i32(2);
             let index = l.s.m.bin(c, Bin::LShr, at, two);
+            if ring > 0 {
+                let n = l.s.m.i32(ring);
+                let index = l.s.m.bin(c, Bin::URem, index, n);
+                let item = l.s.ring();
+                return l.s.m.element(c, item, index);
+            }
             let lds = l.s.lds();
             l.s.m.element(c, lds, index)
         };
@@ -5347,6 +5369,9 @@ impl<'a> Lower<'a> {
         let r = match &inst.fields {
             Fields::Sop { .. } => self.sop(inst),
             Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),
+            // An export stage meets the GS half here; on the host that is
+            // the next stage.
+            Fields::Sopp { .. } if name == "s_barrier" && self.s.ring_dwords > 0 => Ok(()),
             Fields::Sopp { .. } if name == "s_barrier" => {
                 // Thread-group sync with a shared-memory fence, and a UAV
                 // fence when the program writes UAVs (the waits before an
@@ -12102,6 +12127,36 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// An export stage's outputs from its ring item: each output element's
+    /// channels from dwords `row * 4 + column`.
+    fn ring_outputs(&mut self) {
+        let c = self.cur;
+        let item = self.s.ring();
+        for id in 0..self.s.outputs.len() {
+            let Some(row) = self.s.outputs[id].row else {
+                continue;
+            };
+            let (first, cols, float) = {
+                let e = &self.s.outputs[id];
+                (e.col, e.cols, e.comp == 9)
+            };
+            for col in 0..cols {
+                let at = row * 4 + u32::from(first + col);
+                if at >= self.s.ring_dwords {
+                    continue;
+                }
+                let index = self.s.m.i32(at);
+                let p = self.s.m.element(c, item, index);
+                let x = self.s.m.load(c, p);
+                let (suffix, x) = if float { (".f32", self.as_float(x)) } else { (".i32", x) };
+                self.s.outputs[id].usage |= 1 << col;
+                let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(col), x];
+                let void = self.s.t.void;
+                self.s.op(c, &format!("storeOutput{suffix}"), Attr::NoUnwind, void, 5, &args);
+            }
+        }
+    }
+
     fn export(&mut self, b: usize, i: usize) -> Result<(), Why> {
         let e = *self
             .exports
@@ -12497,6 +12552,12 @@ impl<'a> Lower<'a> {
                     self.s
                         .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
                 }
+                Term::Ret
+            }
+            // The export stage's handover to the GS half: its ring item is
+            // its outputs.
+            LaneExit::Indirect if self.s.ring_dwords > 0 => {
+                self.ring_outputs();
                 Term::Ret
             }
             LaneExit::Indirect => return Err(unsupported(offset, "an indirect jump")),
