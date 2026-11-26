@@ -15,7 +15,7 @@ each). A capture can be run again with `victory replay` to check a fix on the sa
 | V4 | Objects missing for a frame | Free roam | none | L2 (descriptor slots run out) | open |
 | V5 | Water and underwater light | Boat mission | capture-1, capture-2 | S1 (three water transmission programs dropped) | open; needs a look at what is missing |
 | V7 | Water with black patches, not smooth, rough edges | Free roam, `VICTORY_WAVE_WIDE=1` (B1 trial 2) only | none | patches: the water transmission programs' wave-wide forms (trial 3: gone without them); edges: the temporal resolve programs (guess) | open; the switch stays off |
-| V8 | Water without colour, underwater fully black | `VICTORY_WAVE_WIDE=1` with exceptions (B1 trial 3) | none | a program the switch still re-translates: `scattering_transmittance_system` (4) or `water_interaction_foam` (guess) | open |
+| V8 | Water without colour, underwater fully black (without the switch underwater has colour and visibility) | `VICTORY_WAVE_WIDE=1` with exceptions (B1 trial 3) | none | a program the switch still re-translates: `scattering_transmittance_system` (4) or `water_interaction_foam` (guess) | open |
 | V6 | Trees, plants and far buildings flicker | Outdoors (README, upstream machine) | none | unknown | not yet seen here; watch for it |
 
 ## Closed
