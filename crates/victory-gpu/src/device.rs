@@ -369,6 +369,8 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };
     }
+    #[cfg(all(windows, feature = "diagnostics"))]
+    dump_unknown_pipeline(SLOT, calls, desc);
     if calls <= 4 || calls.is_power_of_two() {
         // Sixteen 64-bit words at `at`, read through the kernel: neither
         // pointer is known to be mapped.
@@ -397,6 +399,65 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         );
     }
     E_NOTIMPL
+}
+
+/// `VICTORY_PIPELINE_DUMP=<dir>` (diagnostics builds): saves what the first
+/// 64 calls of each unknown pipeline method pass, to decode the two methods
+/// outside the title. `<slot>-<n>.desc` is the description's first 64 words;
+/// for each word followed by one that reads as a size (1 byte to 1 MiB),
+/// `<slot>-<n>-w<k>.bin` is that many bytes at the address in word `k`, and
+/// for any other word that reads as an address, `<slot>-<n>-p<k>.bin` is the
+/// 256 bytes there. Game-derived data: the folder must be outside the
+/// repository (`victory_core::ensure_outside_repo`).
+#[cfg(all(windows, feature = "diagnostics"))]
+fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("VICTORY_PIPELINE_DUMP")?);
+        if let Err(e) = victory_core::ensure_outside_repo(&dir) {
+            tracing::warn!(%e, "VICTORY_PIPELINE_DUMP refused");
+            return None;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(%e, dir = %dir.display(), "VICTORY_PIPELINE_DUMP: no folder");
+            return None;
+        }
+        tracing::info!(dir = %dir.display(), "unknown pipeline methods are dumped");
+        Some(dir)
+    });
+    let Some(dir) = dir else { return };
+    if calls > 64 || desc.is_null() {
+        return;
+    }
+    // As much of 512 bytes as can be read: the description may end a mapping.
+    let mut bytes = vec![0u8; 512];
+    if !crate::host::read_into(desc, &mut bytes) {
+        bytes.truncate(128);
+        if !crate::host::read_into(desc, &mut bytes) {
+            return;
+        }
+    }
+    let name = format!("{slot:03x}-{calls:02}");
+    let _ = std::fs::write(dir.join(format!("{name}.desc")), &bytes);
+    let words: Vec<u64> = bytes.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
+    let address = |w: u64| (0x1_0000..1 << 47).contains(&w);
+    for (k, pair) in words.windows(2).enumerate() {
+        let (at, len) = (pair[0], pair[1]);
+        if !address(at) {
+            continue;
+        }
+        let (file, size) = if (1..=1 << 20).contains(&len) {
+            (format!("{name}-w{k:02}.bin"), len as usize)
+        } else {
+            (format!("{name}-p{k:02}.bin"), 256)
+        };
+        let mut blob = vec![0u8; size];
+        if crate::host::read_into(at as *const u8, &mut blob) {
+            let _ = std::fs::write(dir.join(file), &blob);
+        }
+    }
 }
 
 /// The host device's state: the console's device is removed when the host's is
