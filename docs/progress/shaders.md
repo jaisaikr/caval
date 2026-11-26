@@ -67,8 +67,61 @@ two `vfx_triangleClip` ones.
 both host waves, with two group barriers per branch. 20 of the 26 translate and pass the
 validator with it; the 6 others fail with "wave-wide branches in a thread group of several
 console waves is not supported". Not tried in the game on this machine: the code notes it
-lost the device upstream on two particle programs (`emit/mod.rs`, runs 121-124). Next:
-try it in a run, one family at a time, watching for a device loss.
+lost the device upstream on two particle programs (`emit/mod.rs`, runs 121-124).
+
+**B1 trial 1 (2026-11-26): device lost.** Over all 2,682 compute programs in
+`shaders.rpf` (offline, `translate --list` with and without the switch), the switch
+**adds 22** (the families above, plus `GpuParticleUpdate` and one `sr_tracing` pass) and
+**re-translates 35** that today get an approximate 32-lane form (each half-wave giving its
+own results) into the exact wave-wide one: shadow masks 6, indirect diffuse lighting 4,
+lens flares 4, scattering 4, denoising 4, light probes 3, tiled lighting 2, and
+`ptx_prerender:ptfx_CS_lightAtlas_Sprite` (`2561af9577c47289`) and `_Trail`
+(`c06aa62112ffba4c`), **the two programs `emit/mod.rs` names as losing the device
+upstream**. In the game (diagnostics build, `VICTORY_D3D12_DRED=light`) the device was
+lost ~80 s in: one list stopped at command 13 of 26 with all before it done, and the
+submission waited 10.4 s. A program that never finishes, as group barriers inside
+branches can when lanes disagree. Which program is not known: light breadcrumbs name list
+positions, not pipelines.
+
+**B1 trial 2 (2026-11-26): held.** The same run with the two light-atlas programs left
+out (`VICTORY_SKIP_PIPELINES=2561af9577c47289,c06aa62112ffba4c`, diagnostics): 4 min 22 s
+from start to free roam, closed by hand, no device loss and no error. Only 2 compute
+shaders were dropped (the two `vfx_triangleClip` ones the wave-wide form cannot take),
+against 6 in runs without the switch: the water light shaders ran. So the two light-atlas
+programs are the cause, as upstream found; one run, so not certain.
+
+**But the picture got worse** (seen in trial 2): water showed **black patches** and was
+not smooth. (Rough edges were reported at first, then withdrawn: there were none.)
+Particles and tyre tracks were not looked at. So the
+switch is not taken as it stands (correct before fast), even without the device loss.
+Suspects: the five `water_shading:CS_TransmissionVolumetrics*` programs, dropped before
+and running now, either translated wrong or reading views the host cannot see (L1); the
+the four `sr_denoising:CS_TemporalResolve*` programs the switch re-translates showed no
+problem in trial 2.
+
+**B1 trial 3 (2026-11-26): held; the patches went, the colour too.** Excepted (keep
+their forms without the switch, `VICTORY_WAVE_WIDE_EXCEPT`): the two light-atlas
+programs and the four `sr_denoising:CS_TemporalResolve*` (needlessly, it turned out); left out
+(`VICTORY_SKIP_PIPELINES`): the five water transmission programs, which is how they are
+without the switch. 2.5 min, no device loss, the same 2 dropped. Seen: **no black patches**
+on the water (so the water transmission programs' wave-wide forms caused them), but **the
+water had no colour at all and underwater was fully black**. Without the switch the water
+has colour (captures 1 and 2), and the water transmission programs are dropped there too,
+and a program the switch still changes was thought to take the colour (the scattering and
+foam programs). **Wrong**: see trial 5 and V8 in `visual-bugs.md`: the colour follows the
+water volumetrics pass itself.
+
+**B1 trial 5 (2026-11-26): held; no black tiles, no colour.** Excepted: light atlas,
+scattering, foam and the five water transmission programs (dropped, as without the
+switch); temporal resolve on the wave-wide form. 2 min, no device loss. No black tiles,
+but the water black and underwater pitch black, as in trial 3. Replaying capture-4
+without the volumetrics pass reproduces it (V8): the water colour needs that pass, so the
+water cannot be had by leaving it out, only by fixing its wave-wide form (V7).
+
+Then: narrow the switch so the two light-atlas programs keep their current form
+(approximate local waves) and everything else the switch helps takes the wave-wide one;
+then a longer run, the boat mission among it, and a look at whether water, particles,
+hair shadows and decal trails show.
 
 ## Closed
 

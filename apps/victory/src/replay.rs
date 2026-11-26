@@ -195,6 +195,12 @@ pub(crate) struct Replay {
     /// `<list>:<command>` (repeatable).
     #[arg(long)]
     split: Vec<String>,
+    /// Read a buffer back right after a command:
+    /// `<list>:<command>=<resource>:<offset>:<length>[:<state>]` (repeatable;
+    /// offset, length and the buffer's D3D12 state there in decimal or 0x hex;
+    /// state 0, common, if left out).
+    #[arg(long)]
+    read: Vec<String>,
     /// Take shaders from this folder where it has them (`<hash>.dxil`, by the
     /// hash the runtime names the title's shader by).
     #[arg(long)]
@@ -322,6 +328,27 @@ pub(crate) fn run(r: Replay) -> Result<()> {
         };
         let mut player = play::Player::load(&r.folder, &options)?;
         return player.images(&options, &images, &mut |line| println!("{line}"));
+    }
+    if !r.read.is_empty() {
+        let number = |t: &str| -> Option<u64> {
+            match t.strip_prefix("0x") {
+                Some(h) => u64::from_str_radix(h, 16).ok(),
+                None => t.parse().ok(),
+            }
+        };
+        let mut reads = Vec::new();
+        for text in &r.read {
+            let bad = || format!("--read {text}");
+            let (cmd, what) = text.split_once('=').with_context(bad)?;
+            let (list, command) = pair(cmd, ':').with_context(bad)?;
+            let mut parts = what.split(':');
+            let mut next = || parts.next().and_then(number);
+            let (res, offset, len) = (next().with_context(bad)?, next().with_context(bad)?, next().with_context(bad)?);
+            let state = next().unwrap_or(0);
+            reads.push((list, command, res as u32, offset, len, state as u32));
+        }
+        let mut player = play::Player::load(&r.folder, &options)?;
+        return player.read_buffers(&options, &reads, &mut |line| println!("{line}"));
     }
     if !r.pixel.is_empty() {
         let mut player = play::Player::load(&r.folder, &options)?;

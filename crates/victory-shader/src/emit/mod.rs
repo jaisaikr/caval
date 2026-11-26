@@ -438,6 +438,33 @@ pub fn emit(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<HostShader, ShaderError> {
+    // Skips around a loop counted from a first-lane read are kept ([`ir::without_skips`]);
+    // a program that then translates no way at all is taken the old way, its skips left out
+    // all the same (as before: 11 programs, among them the shadow classification ones,
+    // translate no other way). `VICTORY_SKIPS_LOOSE=1`: always the old way.
+    let loose = std::env::var_os("VICTORY_SKIPS_LOOSE").is_some_and(|v| v == "1");
+    if loose {
+        return ir::with_loose_skips(|| emit_forms(c, native, p, st, io, res));
+    }
+    ir::take_kept_for_loop();
+    let strict = emit_forms(c, native, p, st, io, res);
+    if matches!(strict, Err(ShaderError::Unsupported { .. })) && ir::take_kept_for_loop() {
+        if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+            eprintln!("WAVE64-RETRY skips kept for first-lane loops: no form; once more without them");
+        }
+        return ir::with_loose_skips(|| emit_forms(c, native, p, st, io, res));
+    }
+    strict
+}
+
+fn emit_forms(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+    st: &structure::Structured,
+    io: &io::Io,
+    res: &resource::Resources,
+) -> Result<HostShader, ShaderError> {
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     let original = emit_program(c, native, p, st, io, res);
@@ -525,11 +552,62 @@ pub fn emit(
             ("without early-outs", form("without early-outs", ir::without_early_outs(p))),
             ("without skips", form("without skips", ir::without_skips(p, false))),
         ];
+        // The allocation idiom first, where a form of the program is it: each host wave
+        // reserves its own places and fills them, which is exact (`lower::wave_local`) and
+        // needs no exchange between the host waves. Tried after the forms below before:
+        // `water_shading:CS_TransmissionVolumetrics_GenerateTiles` then took "without skips",
+        // whose tile list came out with 49 tiles twice and 71 written past its count (capture
+        // 4 of 2026-11-26, replayed): the water's volumetric light left those tiles black.
+        // `VICTORY_WAVE_IDIOM_FIRST=0`: after them, as before.
+        let idiom_first = local_on && !exact_only && std::env::var_os("VICTORY_WAVE_IDIOM_FIRST").is_none_or(|v| v != "0");
+        let idiom_done = |name: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
+            matches!(r, Ok((_, wave)) if *wave != Some(64))
+                && !std::env::var("VICTORY_WAVE_NOT_FORMS").is_ok_and(|v| v.split('|').any(|n| n.trim() == name))
+        };
+        if idiom_first {
+            // the program as it is, then its forms
+            if idiom(p, st) {
+                let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
+                report("local waves (idiom)", &local);
+                if idiom_done("local waves (idiom)", &local) {
+                    return local.map(|(shader, _)| shader);
+                }
+            }
+            for (name, f) in &forms {
+                if let Some((p, st, io, res)) = f
+                    && idiom(p, st)
+                {
+                    let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
+                    let label = format!("local waves (idiom), {name}");
+                    report(&label, &local);
+                    if idiom_done(&label, &local) {
+                        return local.map(|(shader, _)| shader);
+                    }
+                }
+            }
+        }
+        // Diagnostics: `VICTORY_WAVE_NOT_FORMS=<form>|<form>...` (the names `VICTORY_WAVE_WHY`
+        // prints) are not taken where they translate, so that the next form is: to tell whether
+        // a wrong result is the form's.
+        let refused = |name: &str| {
+            static NOT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            NOT.get_or_init(|| {
+                std::env::var("VICTORY_WAVE_NOT_FORMS")
+                    .unwrap_or_default()
+                    .split('|')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .iter()
+            .any(|n| n == name)
+        };
+        let done = |name: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| done(r) && !refused(name);
         for (name, f) in &forms {
             if let Some((p, st, io, res)) = f {
                 let again = emit_program(c, native, p, st, io, res);
                 report(name, &again);
-                if done(&again) {
+                if done(name, &again) {
                     return again.map(|(shader, _)| shader);
                 }
             }
@@ -548,7 +626,36 @@ pub fn emit(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        // `VICTORY_WAVE_WIDE_EXCEPT=<digest>,...`: programs that keep the forms they
+        // have without the switch, by their container's 16-byte digest in 32 hex
+        // digits (`DXBC` header bytes 4 to 20; `victory translate` with
+        // `VICTORY_DUMP_MATCH=<dir>;#<hash>` writes a container out to read it from).
+        // For trying the switch without the programs it is known to break.
+        let excepted = || {
+            static EXCEPT: std::sync::OnceLock<Vec<[u8; 16]>> = std::sync::OnceLock::new();
+            EXCEPT
+                .get_or_init(|| {
+                    let value = std::env::var("VICTORY_WAVE_WIDE_EXCEPT").unwrap_or_default();
+                    value
+                        .split(',')
+                        .filter_map(|d| {
+                            let d = d.trim();
+                            (d.len() == 32).then(|| {
+                                let mut out = [0u8; 16];
+                                for (i, byte) in out.iter_mut().enumerate() {
+                                    *byte = u8::from_str_radix(d.get(2 * i..2 * i + 2)?, 16).ok()?;
+                                }
+                                Some(out)
+                            })?
+                        })
+                        .collect()
+                })
+                .contains(&c.digest)
+        };
+        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1") && !excepted();
+        if why && excepted() {
+            eprintln!("WAVE64-RETRY wave-wide branches: excepted by VICTORY_WAVE_WIDE_EXCEPT");
+        }
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
@@ -571,7 +678,7 @@ pub fn emit(
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
-                    if done(&again) {
+                    if done("without skips, scalars followed", &again) {
                         return again.map(|(shader, _)| shader);
                     }
                 }
@@ -579,16 +686,28 @@ pub fn emit(
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
                 if wide_on || driver_loop {
-                    let bases = [
+                    let mut bases = [
                         deep.as_ref().map(|f| &f.0),
                         forms[1].1.as_ref().map(|f| &f.0),
                         forms[0].1.as_ref().map(|f| &f.0),
                         Some(p),
                     ];
+                    // Diagnostics: `VICTORY_WAVE_WIDE_BASE=deep|skips|early|plain` starts the
+                    // wave-wide form from that one form of the program only (none if it has
+                    // no such form), to tell which simplification a wrong result comes from.
+                    if let Ok(only) = std::env::var("VICTORY_WAVE_WIDE_BASE")
+                        && let Some(keep) = ["deep", "skips", "early", "plain"].iter().position(|n| *n == only)
+                    {
+                        for (i, base) in bases.iter_mut().enumerate() {
+                            if i != keep {
+                                *base = None;
+                            }
+                        }
+                    }
                     if let Some(base) = bases.into_iter().flatten().next() {
                         let again = widen(c, native, base, why, driver_loop);
                         report("wave-wide branches", &again);
-                        if done(&again) {
+                        if done("wave-wide branches", &again) {
                             return again.map(|(shader, _)| shader);
                         }
                     }
@@ -606,7 +725,7 @@ pub fn emit(
                 {
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                     report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
-                    if done(&local) {
+                    if done(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local) {
                         return local.map(|(shader, _)| shader);
                     }
                 }
@@ -614,7 +733,7 @@ pub fn emit(
             if idiom(p, st) == exact {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                 report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
-                if done(&local) {
+                if done(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local) {
                     return local.map(|(shader, _)| shader);
                 }
             }
@@ -626,14 +745,14 @@ pub fn emit(
                     if let Some((p, st, io, res)) = f {
                         let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                         report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
-                        if done(&local) {
+                        if done(&format!("local waves (APPROXIMATE, any mask), {name}"), &local) {
                             return local.map(|(shader, _)| shader);
                         }
                     }
                 }
                 let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                 report("local waves (APPROXIMATE, any mask)", &local);
-                if done(&local) {
+                if done("local waves (APPROXIMATE, any mask)", &local) {
                     return local.map(|(shader, _)| shader);
                 }
             }

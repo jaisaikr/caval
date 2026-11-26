@@ -3,6 +3,34 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (night, water)
+
+**B1 water fixed, in game (trial 7).** Two translator bugs behind the water's black and dark
+tiles with `VICTORY_WAVE_WIDE=1`, both found by reading buffers back from captures
+(`victory replay --read`, new):
+
+- `CS_TransmissionVolumetrics_GenerateTiles`' tile list was corrupt in its "without skips"
+  form (49 tiles twice, 71 past its count). The exact allocation-idiom form is now tried
+  first (`dd953a8`).
+- At distance, `CS_TransmissionVolumetrics_Tiled` left 40 tiles unwritten: a skip left out
+  held a loop counted from first-lane reads, which a host wave of no lane walked with
+  undefined bounds into the loop limit. Such skips are kept now (`35790c6`); 17 programs
+  change by default, 48 with the switch, none lost.
+
+Trials 6 and 7: no device loss, only the two `vfx_triangleClip` programs refused. The user:
+"the water looks perfect". The original code (`f4b48ad`) was run for comparison: it refuses
+all four volumetrics programs on a 32-lane GPU, and its water has no light.
+
+## 2026-11-26 (late night)
+
+**B1, `VICTORY_WAVE_WIDE=1`.** Adds 22 compute programs and re-translates 35. Trial 1
+lost the device (the two particle light-atlas programs, as upstream). Added
+`VICTORY_WAVE_WIDE_EXCEPT` to keep chosen programs on their old forms. Excepting the light
+atlas, scattering transmittance and water foam (water colour, underwater black) gives a stable run with colour, but black tiles on the water:
+traced in a capture to `CS_TransmissionVolumetrics_Tiled`'s wave-wide form skipping tiles.
+The switch stays off. FSR names one of the native-code methods
+`DeserializeComputePipelineStateX`. The free-list finding closed A3's last question.
+
 ## 2026-11-26 (night)
 
 **A1.** The 26 compute shaders refused on 32 lanes are five families (water volume light,
