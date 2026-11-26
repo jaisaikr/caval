@@ -172,18 +172,38 @@ ranges of the same kind (2,505 entries, 266 pipelines):
 
 So the register reading holds (107 pipelines have a root signature that fits every
 entry exactly), but **word 0 is not always the root signature the shaders were built
-against**. The 157 probably belong to root signatures the dump did not save (it saves
-only those seen in word 0; the title creates more). A translation should resolve the
-bindings against the root signature bound when the pipeline is used, not the one in the
-description.
+against**.
+
+### Third dump: every root signature the title creates
+
+`pipeline-dump-3` saved each root signature once at creation (`root.rs`), not only those
+in word 0: 105 distinct, all version 1.1. The calls kept are the same as in the second
+dump (192 graphics, 74 compute). Matching against all 105:
+
+| Pipelines | Result |
+|---|---|
+| 55 | the root signature in word 0 fits every entry |
+| 90 | another root signature fits every entry (52 with only 20 saved) |
+| 119 | none of the 105 fits every entry |
+| 2 | no resource entries |
+
+Of those with a fit, 29 fit exactly one root signature, 26 two, 9 three, 6 four and 75
+five or more: many root signatures share the same ranges.
+
+The 119 fit most of their entries but miss a few, all **low register numbers**: SRVs 2,
+5, 6 and 10, CBVs 1 to 3. For example, `1c8-00025` fits at best 5 of 9 (missing SRV 10,
+SRV 2, and CBV 3 twice), `1c8-00036` 3 of 4 (missing CBV 1). Possibly a second source of
+bindings beside the root signature (for one stage, or for resources the runtime itself
+provides), not identified yet.
 
 ## What a translation needs that is still unknown
 
 - Graphics: the vertex output to pixel input links, the input layout's fields, depth,
   rasterizer and render target state in block A, and the mesh shader's metadata.
 - Header word 0x08 and the 0x42 entries' third byte.
-- Which root signature each pipeline's shaders were built against, when it is not the
-  one in word 0.
+- Which root signature each pipeline's shaders were built against: word 0 fits 55 of
+  264 pipelines with resources; another saved root signature fits 90 more.
+- Where the low registers missing in 119 pipelines come from.
 
 ## How to look again
 
@@ -193,3 +213,13 @@ $env:VICTORY_PIPELINE_DUMP = "$env:LOCALAPPDATA\VIctory\pipeline-dump"   # diagn
 
 The files are `<slot>-<n>.desc`, `<slot>-<n>-w<k>.bin` (the block whose pointer is word
 `k` of the description) and `-p<k>.bin` (256 bytes at a pointer without a size).
+`root-<hash>.rts` is a root signature as the title serialized it (every one created),
+and `<slot>-<n>.root` names the one in that call's word 0.
+
+Dumps taken so far (all of 2026-11-26, under `%LOCALAPPDATA%\VIctory`):
+
+| Folder | Calls kept | Root signatures |
+|---|---|---|
+| `pipeline-dump` | first 64 of each method | none |
+| `pipeline-dump-2` | first 64, every 256th, every graphics call with a mesh shader (64 each) | 20, those in word 0 |
+| `pipeline-dump-3` | as `-2` | 105, every one created |

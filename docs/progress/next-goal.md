@@ -39,7 +39,9 @@ then what still looks wrong.
       creation slots, one each on pipeline state, command list, command queue), and what
       the title uses them for. *(api-coverage.md, A1-A5)*
       Done for the two pipeline slots: graphics and compute pipelines from native GFX10
-      code plus a metadata format of their own. Next: map the metadata format.
+      code plus a metadata format of their own, mapped in `docs/native-pipelines.md`.
+      Open there: which root signature each pipeline binds against, and low registers
+      missing from every root signature in 119 of 264 pipelines.
       Pipeline state, command list and command queue slots: not looked at yet.
 - [ ] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*

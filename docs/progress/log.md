@@ -3,6 +3,18 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-26 (evening)
+
+**A2, metadata format.** Mapped the native-code pipelines' metadata
+(`docs/native-pipelines.md`): compute register block and resource table (checked against
+all 68 compute programs), graphics slots (pixel, vertex, mesh: checked), input layout,
+and part of the register block. All 64 lanes wide. Resource ids are register numbers:
+with all 105 root signatures the title creates, 145 of 264 pipelines have one that fits
+every entry, but the one in the description's word 0 fits only 55. 119 miss a few low
+registers that no root signature has.
+
+**Power cut** after the third dump finished: dump, repository and analysis intact.
+
 ## 2026-11-26 (later)
 
 **Repository.** Pushed to a private `github.com/jaisaikr/caval` (`origin`); the
