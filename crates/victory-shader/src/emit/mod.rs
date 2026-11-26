@@ -525,11 +525,62 @@ pub fn emit(
             ("without early-outs", form("without early-outs", ir::without_early_outs(p))),
             ("without skips", form("without skips", ir::without_skips(p, false))),
         ];
+        // The allocation idiom first, where a form of the program is it: each host wave
+        // reserves its own places and fills them, which is exact (`lower::wave_local`) and
+        // needs no exchange between the host waves. Tried after the forms below before:
+        // `water_shading:CS_TransmissionVolumetrics_GenerateTiles` then took "without skips",
+        // whose tile list came out with 49 tiles twice and 71 written past its count (capture
+        // 4 of 2026-11-26, replayed): the water's volumetric light left those tiles black.
+        // `VICTORY_WAVE_IDIOM_FIRST=0`: after them, as before.
+        let idiom_first = local_on && !exact_only && std::env::var_os("VICTORY_WAVE_IDIOM_FIRST").is_none_or(|v| v != "0");
+        let idiom_done = |name: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| {
+            matches!(r, Ok((_, wave)) if *wave != Some(64))
+                && !std::env::var("VICTORY_WAVE_NOT_FORMS").is_ok_and(|v| v.split('|').any(|n| n.trim() == name))
+        };
+        if idiom_first {
+            // the program as it is, then its forms
+            if idiom(p, st) {
+                let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
+                report("local waves (idiom)", &local);
+                if idiom_done("local waves (idiom)", &local) {
+                    return local.map(|(shader, _)| shader);
+                }
+            }
+            for (name, f) in &forms {
+                if let Some((p, st, io, res)) = f
+                    && idiom(p, st)
+                {
+                    let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
+                    let label = format!("local waves (idiom), {name}");
+                    report(&label, &local);
+                    if idiom_done(&label, &local) {
+                        return local.map(|(shader, _)| shader);
+                    }
+                }
+            }
+        }
+        // Diagnostics: `VICTORY_WAVE_NOT_FORMS=<form>|<form>...` (the names `VICTORY_WAVE_WHY`
+        // prints) are not taken where they translate, so that the next form is: to tell whether
+        // a wrong result is the form's.
+        let refused = |name: &str| {
+            static NOT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+            NOT.get_or_init(|| {
+                std::env::var("VICTORY_WAVE_NOT_FORMS")
+                    .unwrap_or_default()
+                    .split('|')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .iter()
+            .any(|n| n == name)
+        };
+        let done = |name: &str, r: &Result<(HostShader, Option<u32>), ShaderError>| done(r) && !refused(name);
         for (name, f) in &forms {
             if let Some((p, st, io, res)) = f {
                 let again = emit_program(c, native, p, st, io, res);
                 report(name, &again);
-                if done(&again) {
+                if done(name, &again) {
                     return again.map(|(shader, _)| shader);
                 }
             }
@@ -600,7 +651,7 @@ pub fn emit(
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);
-                    if done(&again) {
+                    if done("without skips, scalars followed", &again) {
                         return again.map(|(shader, _)| shader);
                     }
                 }
@@ -629,7 +680,7 @@ pub fn emit(
                     if let Some(base) = bases.into_iter().flatten().next() {
                         let again = widen(c, native, base, why, driver_loop);
                         report("wave-wide branches", &again);
-                        if done(&again) {
+                        if done("wave-wide branches", &again) {
                             return again.map(|(shader, _)| shader);
                         }
                     }
@@ -647,7 +698,7 @@ pub fn emit(
                 {
                     let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                     report(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local);
-                    if done(&local) {
+                    if done(&format!("local waves ({}), {name}", if exact { "idiom" } else { "APPROXIMATE" }), &local) {
                         return local.map(|(shader, _)| shader);
                     }
                 }
@@ -655,7 +706,7 @@ pub fn emit(
             if idiom(p, st) == exact {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                 report(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local);
-                if done(&local) {
+                if done(if exact { "local waves (idiom)" } else { "local waves (APPROXIMATE)" }, &local) {
                     return local.map(|(shader, _)| shader);
                 }
             }
@@ -667,14 +718,14 @@ pub fn emit(
                     if let Some((p, st, io, res)) = f {
                         let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                         report(&format!("local waves (APPROXIMATE, any mask), {name}"), &local);
-                        if done(&local) {
+                        if done(&format!("local waves (APPROXIMATE, any mask), {name}"), &local) {
                             return local.map(|(shader, _)| shader);
                         }
                     }
                 }
                 let local = lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res));
                 report("local waves (APPROXIMATE, any mask)", &local);
-                if done(&local) {
+                if done("local waves (APPROXIMATE, any mask)", &local) {
                     return local.map(|(shader, _)| shader);
                 }
             }

@@ -340,6 +340,67 @@ impl Player {
         Ok(bytes)
     }
 
+    /// `--read`: buffer bytes as they are right after given commands. Each
+    /// read is `(list, command, resource, offset, length, state)`, `state`
+    /// the buffer's at that point (it moves to copy source and back for the
+    /// copy; 0, common, promotes by itself). Said as 32-bit words in hex.
+    pub fn read_buffers(
+        &mut self,
+        o: &Options,
+        reads: &[(u32, u32, u32, u64, u64, u32)],
+        say: &mut dyn FnMut(String),
+    ) -> Result<()> {
+        self.set_merging(o.merge)?;
+        let mut report = Report::default();
+        let mut made = self.edited(o, &mut report, &[]);
+        report.notes.drain(..).for_each(&mut *say);
+        let mut at = Vec::new();
+        let mut total = 0u64;
+        for (here, cmds) in made.iter_mut().flatten().enumerate() {
+            let mut out = Vec::new();
+            for (n, c) in std::mem::take(cmds).into_iter().enumerate() {
+                out.push(c);
+                for (i, &(list, command, res, offset, len, state)) in reads.iter().enumerate() {
+                    if (list, command) != (here as u32, n as u32) {
+                        continue;
+                    }
+                    let moved = state != 0 && state != COPY_SOURCE;
+                    if moved {
+                        out.push(Cmd::Barriers { all: vec![transition(res, ALL, state, COPY_SOURCE)] });
+                    }
+                    out.push(Cmd::CopyBuffer { dst: PROBE, dst_at: total, src: res, src_at: offset, len });
+                    if moved {
+                        out.push(Cmd::Barriers { all: vec![transition(res, ALL, COPY_SOURCE, state)] });
+                    }
+                    at.push((i, total));
+                    total += len.next_multiple_of(4);
+                }
+            }
+            *cmds = out;
+        }
+        if at.len() != reads.len() {
+            say(format!("{} of {} reads are at commands the frame has", at.len(), reads.len()));
+        }
+        let bytes = self.probed(o, &made, total)?;
+        for (i, start) in at {
+            let (list, command, res, offset, len, _) = reads[i];
+            say(format!("after {list}:{command}: {} at {offset:#x}, {len} bytes", self.called(res)));
+            let part = &bytes[start as usize..(start + len) as usize];
+            for (row, words) in part.chunks(32).enumerate() {
+                let text: Vec<String> = words
+                    .chunks(4)
+                    .map(|w| {
+                        let mut b = [0u8; 4];
+                        b[..w.len()].copy_from_slice(w);
+                        format!("{:08x}", u32::from_le_bytes(b))
+                    })
+                    .collect();
+                say(format!("    +{:#06x}: {}", offset + row as u64 * 32, text.join(" ")));
+            }
+        }
+        Ok(())
+    }
+
     /// How many draws the calls to be split have.
     fn counts_of(
         &mut self,
