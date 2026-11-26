@@ -21,6 +21,11 @@ Trials 6 and 7: no device loss, only the two `vfx_triangleClip` programs refused
 "the water looks perfect". The original code (`f4b48ad`) was run for comparison: it refuses
 all four volumetrics programs on a 32-lane GPU, and its water has no light.
 
+**Switch on by default.** PR #6 merged; `VICTORY_WAVE_WIDE` now defaults to on, with the
+two light-atlas programs excepted in the translator (`DEFAULT_WIDE_EXCEPT`;
+`VICTORY_WAVE_WIDE_EXCEPT=none` clears it, `VICTORY_WAVE_WIDE=0` turns the form off). The
+default translates the same 25,683 programs as the trial settings, identically.
+
 ## 2026-11-26 (late night)
 
 **B1, `VICTORY_WAVE_WIDE=1`.** Adds 22 compute programs and re-translates 35. Trial 1

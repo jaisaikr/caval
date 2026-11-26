@@ -59,12 +59,13 @@ then what still looks wrong.
 
 ### B. Shaders
 
-- [ ] B1. 32-lane translation for the 26 compute programs that need 64-lane waves
+- [x] B1. 32-lane translation for the 26 compute programs that need 64-lane waves
       (water transmission, GPU particles, decal trails, hair shadows, effect clipping).
-      `VICTORY_WAVE_WIDE=1` with the two particle light-atlas programs excepted
-      (`VICTORY_WAVE_WIDE_EXCEPT`): stable, and the water right in game after two translator
-      fixes (trial 7). Left: make it the default (the exceptions built in), the two
-      `vfx_triangleClip` programs still refused, a longer run. *(S1)*
+      `VICTORY_WAVE_WIDE` is on by default since 2026-11-26, with the two particle
+      light-atlas programs kept on their old forms (`DEFAULT_WIDE_EXCEPT`): stable in B1
+      trials 6 and 7, water right. Left over: the two `vfx_triangleClip` programs still
+      refused; watch normal runs for device loss (the upstream journal names a TDR risk of
+      this form; `VICTORY_WAVE_WIDE=0` turns it off). *(S1)*
 - [ ] B2. The 195 `GS_VoxelizeGeneric` geometry programs (lighting voxelization). *(S2)*
 - [ ] B3. The 5 `CS_TraceShadowRays` programs. *(S3)*
 - [ ] B4. The 71 character mesh programs over D3D12's 32 KiB output limit: make them
