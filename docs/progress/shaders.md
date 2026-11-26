@@ -99,6 +99,17 @@ rough edges possibly the four `sr_denoising:CS_TemporalResolve*` programs the sw
 re-translates, if they were not there before the switch. Each to be told apart by a run
 leaving that group out.
 
+**B1 trial 3 (2026-11-26): held; the patches went, the colour too.** Excepted (keep
+their forms without the switch, `VICTORY_WAVE_WIDE_EXCEPT`): the two light-atlas
+programs and the four `sr_denoising:CS_TemporalResolve*`; left out
+(`VICTORY_SKIP_PIPELINES`): the five water transmission programs, which is how they are
+without the switch. 2.5 min, no device loss, the same 2 dropped. Seen: **no black patches**
+on the water (so the water transmission programs' wave-wide forms caused them), but **the
+water had no colour at all and underwater was fully black**. Without the switch the water
+has colour (captures 1 and 2), and the water transmission programs are dropped there too,
+so a program the switch still changes takes the colour: suspects the four
+`scattering_transmittance_system` programs and `water_interaction_foam:CS_DisturbersContribution`.
+
 Then: narrow the switch so the two light-atlas programs keep their current form
 (approximate local waves) and everything else the switch helps takes the wave-wide one;
 then a longer run, the boat mission among it, and a look at whether water, particles,
