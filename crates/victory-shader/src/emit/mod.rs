@@ -548,7 +548,36 @@ pub fn emit(
                 [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1]
                     | [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c]
             );
-        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1");
+        // `VICTORY_WAVE_WIDE_EXCEPT=<digest>,...`: programs that keep the forms they
+        // have without the switch, by their container's 16-byte digest in 32 hex
+        // digits (`DXBC` header bytes 4 to 20; `victory translate` with
+        // `VICTORY_DUMP_MATCH=<dir>;#<hash>` writes a container out to read it from).
+        // For trying the switch without the programs it is known to break.
+        let excepted = || {
+            static EXCEPT: std::sync::OnceLock<Vec<[u8; 16]>> = std::sync::OnceLock::new();
+            EXCEPT
+                .get_or_init(|| {
+                    let value = std::env::var("VICTORY_WAVE_WIDE_EXCEPT").unwrap_or_default();
+                    value
+                        .split(',')
+                        .filter_map(|d| {
+                            let d = d.trim();
+                            (d.len() == 32).then(|| {
+                                let mut out = [0u8; 16];
+                                for (i, byte) in out.iter_mut().enumerate() {
+                                    *byte = u8::from_str_radix(d.get(2 * i..2 * i + 2)?, 16).ok()?;
+                                }
+                                Some(out)
+                            })?
+                        })
+                        .collect()
+                })
+                .contains(&c.digest)
+        };
+        let wide_on = wide_option.as_ref().map_or(scene_kernel, |v| v == "1") && !excepted();
+        if why && excepted() {
+            eprintln!("WAVE64-RETRY wave-wide branches: excepted by VICTORY_WAVE_WIDE_EXCEPT");
+        }
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
