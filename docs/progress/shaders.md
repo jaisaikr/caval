@@ -83,10 +83,17 @@ submission waited 10.4 s. A program that never finishes, as group barriers insid
 branches can when lanes disagree. Which program is not known: light breadcrumbs name list
 positions, not pipelines.
 
-Next: the same run with the two light-atlas programs left out
-(`VICTORY_SKIP_PIPELINES=2561af9577c47289,c06aa62112ffba4c`, diagnostics). If it holds,
-they are the cause and the switch can be narrowed to leave them on their current form.
-If not, halve the other 55 the same way.
+**B1 trial 2 (2026-11-26): held.** The same run with the two light-atlas programs left
+out (`VICTORY_SKIP_PIPELINES=2561af9577c47289,c06aa62112ffba4c`, diagnostics): 4 min 22 s
+from start to free roam, closed by hand, no device loss and no error. Only 2 compute
+shaders were dropped (the two `vfx_triangleClip` ones the wave-wide form cannot take),
+against 6 in runs without the switch: the water light shaders ran. So the two light-atlas
+programs are the cause, as upstream found; one run, so not certain.
+
+Next: narrow the switch so the two light-atlas programs keep their current form
+(approximate local waves) and everything else the switch helps takes the wave-wide one;
+then a longer run, the boat mission among it, and a look at whether water, particles,
+hair shadows and decal trails show.
 
 ## Closed
 
