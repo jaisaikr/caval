@@ -37,7 +37,7 @@ then what still looks wrong.
       refuses under 32-lane waves; note what each one draws. *(shaders.md, S1)*
       Done: five families; all keep 64 lanes for shared memory in diverging branches.
       20 translate and validate with `VICTORY_WAVE_WIDE=1`, untried in the game.
-- [ ] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
+- [x] A2. Find out which D3D12 methods the 5 unimplemented slots are (two pipeline
       creation slots, one each on pipeline state, command list, command queue), and what
       the title uses them for. *(api-coverage.md, A1-A5)*
       Done for the two pipeline slots: graphics and compute pipelines from native GFX10
@@ -45,7 +45,9 @@ then what still looks wrong.
       Bindings are positional (a table at the offsets the metadata gives), so the root
       signatures do not matter. Open there for graphics: output-to-input links, input
       layout fields, depth, rasterizer and render target state.
-      Pipeline state, command list and command queue slots: not looked at yet.
+      The other three: command list `0x1a8` is ClearUnorderedAccessViewUint, called by
+      the FSR upscaler (to implement, C2); pipeline state `0x58`, a console-only method
+      also called by FSR; command queue `0xb8`, Suspend, at shutdown.
 - [x] A3. Count how many of the title's 1,245,184 view slots past 1,000,000 are really
       used in a frame (the captures hold the heaps). *(api-coverage.md, L1)*
       Done: the host's share ends at 737,855, not 1,000,000. Past it, ~306,000 slots hold
@@ -70,7 +72,9 @@ then what still looks wrong.
 ### C. Graphics API
 
 - [ ] C1. Implement the two pipeline creation methods (116 calls a run go unanswered).
-- [ ] C2. Implement the three object methods.
+- [ ] C2. Implement the three object methods: ClearUnorderedAccessViewUint first (FSR's
+      resources are never cleared without it), then queue Suspend (`S_OK`), then find
+      out what pipeline state `0x58` is.
 - [ ] C3. View heap past the host's share (slot 737,855): remap instead of cutting. The
       distinct real views (~212,000 at most) fit; the shaders' slot indices need a
       translation table. *(L1)*

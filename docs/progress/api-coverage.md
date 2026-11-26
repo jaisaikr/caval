@@ -14,12 +14,20 @@ the list grows as more of the game is played.
 |---|---|---|---|---|---|---|
 | A1 | device, pipeline creation | `0x1c8` | up to 16,384 a run | Graphics pipeline from native GFX10 code (see below) | "the title goes without this pipeline" | identified; format partly decoded |
 | A2 | device, pipeline creation | `0x218` | up to 2,048 a run | Compute pipeline from native GFX10 code (see below) | same | identified; format partly decoded |
-| A3 | pipeline state | `0x58` | once a run | not identified yet | unknown | open |
-| A4 | command list | `0x1a8` | once a run | not identified yet | unknown | open |
-| A5 | command queue | `0xb8` | once, at shutdown | not identified yet | probably none | open |
+| A3 | pipeline state | `0x58` | logged once | A console-only extension method (none on PC), called by the FSR upscaler DLL | unknown | identified (caller); method unknown |
+| A4 | command list | `0x1a8` | logged once | **`ClearUnorderedAccessViewUint`**, called by the FSR upscaler DLL | FSR's writable resources are never cleared: it may work from old data (ghosting, shimmer) | identified; to implement (C2) |
+| A5 | command queue | `0xb8` | once, at shutdown | Suspend (newer queue layout, `queue.rs`) | none | identified; answering `S_OK` would do |
 
 A1 and A2 are the first to look at: they are pipeline creations, called thousands of
 times, and each one is a pipeline the title then draws nothing with.
+
+A missing method is logged once (`object.rs`, `missing`), so "logged once" says nothing of
+how often it is called. Its `caller` is an offset into the calling module: for A3 and A4
+the call instructions `call [rax+0x58]` and `call [rax+0x1a8]` end at `+0x5870` and
+`+0x72f4` of `amd_fidelityfx_upscaler_xbox.dll` and of no other DLL the title ships.
+Slot `0x1a8`: the console's list layout matches PC D3D12 from SetDescriptorHeaps on,
+four slots later (ClearDepthStencilView `0x198`, ClearRenderTargetView `0x1a0`), so it
+is ClearUnorderedAccessViewUint.
 
 ### A1 and A2: what the descriptions hold (2026-11-26)
 
