@@ -192,18 +192,48 @@ five or more: many root signatures share the same ranges.
 
 The 119 fit most of their entries but miss a few, all **low register numbers**: SRVs 2,
 5, 6 and 10, CBVs 1 to 3. For example, `1c8-00025` fits at best 5 of 9 (missing SRV 10,
-SRV 2, and CBV 3 twice), `1c8-00036` 3 of 4 (missing CBV 1). Possibly a second source of
-bindings beside the root signature (for one stage, or for resources the runtime itself
-provides), not identified yet.
+SRV 2, and CBV 3 twice), `1c8-00036` 3 of 4 (missing CBV 1).
+
+**Caution on the 90.** Many of the title's root signatures are bindless tables of 130 to
+273 single-register ranges (registers 0 to about 400). A pipeline with a few low registers
+fits several of them by chance, so "another root signature fits" does not show which one
+the pipeline is used with.
+
+**By the root signature in word 0:**
+
+| Word-0 root signature | Ranges | Fits all | Fits some | Fits none |
+|---|---|---|---|---|
+| `3820771e5d3abcbb` | 1 (CBV 27, space 1) | 5 | 4 | 33 |
+| `178be3dd624a4978` | 3 | 12 | 28 | 15 |
+| `a24df02949e643dc` | 3 | 1 | 38 | 5 |
+| 17 others | 2 to 273 | 37 | 83 | 1 |
+
+Three tiny root signatures sit in word 0 of 141 of the 264 pipelines, and mostly do not
+fit: placeholders, it seems. But large ones fail in part too (`b05e021e6c367421`, 205
+ranges: all entries in 10 pipelines, some in 38).
+
+**Conclusion so far:** the root signature in the description does not decide the
+bindings. The console's driver fills each shader's table (the 0x41 entries' offsets) from
+the root signature **bound when the pipeline is used**, it seems. This cannot be checked
+from dumps: these pipelines fail to be created today, so the title never binds them.
+
+**To check it:** let the two methods succeed with a pipeline object that keeps its
+description and draws nothing (draws without a host pipeline are already dropped), and
+log, each time the title binds one, the root signature bound with it. Every pipeline's
+entries should then fit that root signature.
+
+The pixel stage of `1c8-00036` also shows two entry kinds not seen before: a tag-0x41
+entry of subtype `0x0002` with id 500 (`0x1f4`) and flags `0x10904` (root constants?
+root signature `08c452816c0c56a1` has constants at CBV 502), and a tag-0x42 entry with
+class 3, the D3D12 number for samplers.
 
 ## What a translation needs that is still unknown
 
 - Graphics: the vertex output to pixel input links, the input layout's fields, depth,
   rasterizer and render target state in block A, and the mesh shader's metadata.
 - Header word 0x08 and the 0x42 entries' third byte.
-- Which root signature each pipeline's shaders were built against: word 0 fits 55 of
-  264 pipelines with resources; another saved root signature fits 90 more.
-- Where the low registers missing in 119 pipelines come from.
+- Which root signature each pipeline is used with: not the one in word 0 (it fits 55 of
+  264). Likely the one bound at use; to be checked as described above.
 
 ## How to look again
 
