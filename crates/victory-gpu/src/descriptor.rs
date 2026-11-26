@@ -284,6 +284,44 @@ impl Drop for SyncedHeaps {
     }
 }
 
+/// Diagnostics (a heap capped on the host, as on NVIDIA): every 10 s at most,
+/// counts the title slots without a host counterpart (`mirrored`..`count`)
+/// that hold a record, i.e. a view the title made or copied there, split at
+/// the host's 1,000,000. Logged when the counts change. Nothing there is ever
+/// mirrored, so a shader that picks such a slot by index reads null.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn past_host_heap(start: u64, step: u64, mirrored: u32, count: u32) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(Instant, [u32; 3])>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(10)) {
+        return;
+    }
+    let split = host::PORTABLE_VIEWS.clamp(mirrored, count);
+    let (mut below, mut above, mut highest) = (0u32, 0u32, 0u32);
+    for index in mirrored..count {
+        // SAFETY: a slot of a live title heap (the caller holds the heap list).
+        let record = unsafe { ((start + u64::from(index) * step) as *const [u32; 3]).read_unaligned() };
+        if record != [0; 3] {
+            if index < split { below += 1 } else { above += 1 }
+            highest = index;
+        }
+    }
+    let counts = [below, above, highest];
+    if last.is_none_or(|(_, before)| before != counts) {
+        tracing::warn!(
+            first_without_host_slot = mirrored,
+            title_slots = count,
+            holding_a_view_below_1000000 = below,
+            holding_a_view_from_1000000 = above,
+            highest_holding_one = highest,
+            "title view slots without a host counterpart"
+        );
+    }
+    *last = Some((Instant::now(), counts));
+}
+
 /// Mirrors records copied directly into placed shader-visible heaps. Calls
 /// to `Create*View` are already mirrored by [`mirror`]; raw CPU copies leave
 /// only write-watch pages to reveal which slots changed.
@@ -320,6 +358,10 @@ pub(crate) fn sync_heaps() {
         // Capped host heaps have no counterparts for the title slots reserved
         // for per-draw tables; raw writes there must not be mirrored.
         let mirrored_count = heap.desc.count.min(host.count());
+        #[cfg(feature = "diagnostics")]
+        if mirrored_count < heap.desc.count {
+            past_host_heap(start, step, mirrored_count, heap.desc.count);
+        }
         // The records of some frames ago that no draw read through a table
         // since: a shader may pick them by index.
         let before = host.copied_before(frame);
