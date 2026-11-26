@@ -81,9 +81,10 @@ none outside):
 The table's address is in the first user SGPR after the system ones (`s4` in the
 programs read; `RSRC2` gives 5 user SGPRs).
 
-`id` reads as an HLSL binding, `(space << 8) | register`: `0x10a` is register 10 in
-space 1, `0x1b` register 27 in space 0 (**guess**, consistent across all programs). A
-resource is then found in the root signature by its range, as D3D12 does.
+`id` is the shader register number (`t`, `u` or `b` by kind), with no space: **checked**
+against the root signatures (see below). `0x10a` is register 266, not register 10 of
+space 1 as first read; root signature `a24df02949e643dc` holds an SRV at 266, a UAV at 23
+and a CBV at 27, the three ids of the first compute program read.
 
 Tag 0x42, one per resource, same `id` as its 0x41 entry: first word bytes
 `01, class, dimension(?), 00`, where class is 0 SRV, 1 UAV, 2 CBV (the D3D12 range type
@@ -104,7 +105,7 @@ Description, 8-byte words (**checked** for slots 1 and 2):
 | 3, 4 | input layout "B" (0x50-0xbc bytes) |
 | 5-8 | slot 1: **pixel shader** code, metadata. 60 of 64 (exports colour, interpolates) |
 | 9-12 | slot 2: **vertex shader** code, metadata. 64 of 64 (exports position; 4 depth-only with no parameters and no pixel shader) |
-| 13-16 | slot 3: empty in all 64. A logged later call had slot 3 filled and slot 2 empty: **mesh shader, guess**. No example dumped yet (only the first 64 calls are kept) |
+| 13-16 | slot 3: **mesh shader**, **checked** in the second dump: in all 81 pipelines that fill it, the code exports positions and primitives, requests output space (`gs_alloc_req`) and uses LDS; slot 2 is then empty. 61 with a pixel shader, 20 without |
 
 An empty slot is two (0, 0) pairs.
 
@@ -154,12 +155,35 @@ width shows 64 (40 pixel shaders; vertex shaders show none), and the stage enabl
 memory, not one of these. On a 32-lane GPU they need the translator's 64-lane forms
 (see `docs/progress/shaders.md`, S1).
 
+## Root signatures and bindings (second dump, 2026-11-26)
+
+The second dump (`pipeline-dump-2`: 192 graphics and 74 compute calls, including 81
+pipelines with a mesh shader) saved the root signature in description word 0 of each
+call: 20 distinct, all version 1.1.
+
+Matching every resource entry's `id` as a register number against a root signature's
+ranges of the same kind (2,505 entries, 266 pipelines):
+
+| Pipelines | Root signature in word 0 | Another of the 20 saved |
+|---|---|---|
+| 55 | fits every entry | |
+| 52 | fits some or none | fits every entry |
+| 157 | fits some or none | none fits every entry |
+
+So the register reading holds (107 pipelines have a root signature that fits every
+entry exactly), but **word 0 is not always the root signature the shaders were built
+against**. The 157 probably belong to root signatures the dump did not save (it saves
+only those seen in word 0; the title creates more). A translation should resolve the
+bindings against the root signature bound when the pipeline is used, not the one in the
+description.
+
 ## What a translation needs that is still unknown
 
 - Graphics: the vertex output to pixel input links, the input layout's fields, depth,
-  rasterizer and render target state in block A, and a mesh shader example (slot 3).
+  rasterizer and render target state in block A, and the mesh shader's metadata.
 - Header word 0x08 and the 0x42 entries' third byte.
-- Whether the `id` reading holds against the root signatures the title passes.
+- Which root signature each pipeline's shaders were built against, when it is not the
+  one in word 0.
 
 ## How to look again
 
