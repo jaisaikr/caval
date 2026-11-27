@@ -3,6 +3,20 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-27 (B2 step 4, parked)
+
+**The runtime builds pipelines with the title's geometry stage**: the `VS_` container's
+Es as the vertex stage, the Gs, the title's pixel shader (before: no host pipeline, the
+draws dropped). The voxelization pixel shaders link with the Gs outputs register for
+register.
+
+**The title never creates them.** Three game runs (capture 9 in an interior; pipeline
+creation traced with `--console series-s`, then `series-x`): over 84,000 pipelines each,
+none with a geometry stage, none with any voxelization container. So the guess that
+missing voxelization darkens interiors was wrong; corrected in
+[shaders.md](shaders.md), S2. B2 is parked: why the title leaves the pass out is open.
+No device loss in the three runs.
+
 ## 2026-11-27 (B2 step 3)
 
 **B2 step 3: the geometry programs translate.** All 195 `GS_VoxelizeGeneric` Gs emit as

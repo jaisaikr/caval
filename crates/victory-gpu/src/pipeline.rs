@@ -66,6 +66,10 @@ pub(crate) struct Shader {
     pub(crate) ambient: Option<crate::ambient::Role>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
+    /// A `VS_` container's export stage, translated for a pipeline with a
+    /// geometry stage (made on first use).
+    #[cfg(windows)]
+    exported: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -118,6 +122,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 ambient: (stage == "compute").then(|| crate::ambient::role(bytes)).flatten(),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
+                #[cfg(windows)]
+                exported: OnceLock::new(),
             })
         })
         .clone()
@@ -146,42 +152,50 @@ impl Shader {
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
-        self.translated
-            .get_or_init(|| {
-                let done = translate(&self.container);
-                // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
-                    }
-                }
-                if let Ok(t) = &done {
-                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
-                }
-                match &done {
-                    Ok(t) => tracing::info!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        user_data = t.host.user_data.len(),
-                        samplers = t.host.samplers.len(),
-                        "shader translated"
-                    ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader does not translate; its pipelines' draws are dropped"
-                    ),
-                }
-                done.ok()
-            })
-            .as_ref()
+        self.translated.get_or_init(|| self.translate(false)).as_ref()
+    }
+
+    /// The translation of the container's export stage, the vertex half of
+    /// a pipeline with a geometry stage (in place of its plain vertex
+    /// program); made on first use, logged once if it does not translate.
+    pub(crate) fn translated_export(&self) -> Option<&Translated> {
+        self.exported.get_or_init(|| self.translate(true)).as_ref()
+    }
+
+    fn translate(&self, export: bool) -> Option<Translated> {
+        let stage = if export { "export" } else { self.stage };
+        let done = translate(&self.container, export);
+        // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
+        // translated (`.dxil`), by the hash crash reports name it with
+        if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
+            let dir = std::path::PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let stem = format!("{}.{}", self.hash, stage);
+            let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
+            if let Ok(t) = &done {
+                let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+            }
+        }
+        if let Ok(t) = &done {
+            KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        match &done {
+            Ok(t) => tracing::info!(
+                stage,
+                hash = %self.hash,
+                user_data = t.host.user_data.len(),
+                samplers = t.host.samplers.len(),
+                "shader translated"
+            ),
+            Err(e) => tracing::warn!(
+                stage,
+                hash = %self.hash,
+                error = %e,
+                "shader does not translate; its pipelines' draws are dropped"
+            ),
+        }
+        done.ok()
     }
 }
 
@@ -197,8 +211,8 @@ impl Shader {
 }
 
 #[cfg(windows)]
-fn translate(container: &[u8]) -> Result<Translated, String> {
-    use victory_shader::{Container, FourCC, HwStage};
+fn translate(container: &[u8], export: bool) -> Result<Translated, String> {
+    use victory_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
@@ -206,21 +220,21 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader(container)?;
+    let host = if export {
+        crate::shader_cache::export_shader(container)?
+    } else {
+        crate::shader_cache::host_shader(container)?
+    };
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
         _ => None,
     });
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
+    // The resources of the program translated.
     let used = programs
         .into_iter()
-        .find(|p| {
-            matches!(
-                p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs
-            )
-        })
+        .find(|p| p.stage == host.stage)
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);

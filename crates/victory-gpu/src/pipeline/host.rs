@@ -366,14 +366,21 @@ pub(crate) struct Stage {
     /// Root UAVs: one-view tables like the SRVs (or root descriptors with
     /// `VICTORY_ROOT_SRV_DIRECT=1`).
     pub(crate) root_uavs: Vec<(u8, u32)>,
+    /// The vertex stage of a pipeline with a geometry stage: the
+    /// container's export stage ([`Shader::translated_export`]).
+    pub(crate) export: bool,
 }
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
-        self.shader
-            .translated()
-            .expect("host pipelines are made from translated shaders")
+        translated(&self.shader, self.export).expect("host pipelines are made from translated shaders")
     }
+}
+
+/// The translation a stage uses: the export stage of the vertex shader of
+/// a pipeline with a geometry stage, else the shader's own.
+fn translated(shader: &Shader, export: bool) -> Option<&Translated> {
+    if export { shader.translated_export() } else { shader.translated() }
 }
 
 pub(crate) struct HostPipeline {
@@ -399,6 +406,9 @@ pub(crate) struct HostPipeline {
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) state: String,
 }
+
+/// [`HostPipeline::new`]'s `code` index of the geometry stage.
+const GEOMETRY: usize = usize::MAX;
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
@@ -426,31 +436,40 @@ impl HostPipeline {
         if compute.is_none()
             && shaders
                 .iter()
-                .any(|s| !matches!(s.stage, "vertex" | "pixel" | "mesh"))
+                .any(|s| !matches!(s.stage, "vertex" | "pixel" | "mesh" | "geometry"))
         {
             return refuse(
-                "only vertex, mesh, pixel and compute stages are translated",
+                "only vertex, mesh, geometry, pixel and compute stages are translated",
                 shaders,
             );
         }
         let mesh = find("mesh");
+        // A geometry stage: the console's legacy GS pipeline. Its vertex
+        // half is the vertex shader's export stage, the geometry stage the
+        // GS program (`victory_shader::gs`); the copy shader is not needed.
+        let geometry = find("geometry");
+        if geometry.is_some() && mesh.is_some() {
+            return refuse("a geometry stage with a mesh shader", shaders);
+        }
+        // (shader, visibility, export stage)
         let stages = if let Some(cs) = compute {
-            vec![(cs, D3D12_SHADER_VISIBILITY_ALL)]
+            vec![(cs, D3D12_SHADER_VISIBILITY_ALL, false)]
         } else {
             let first = match (mesh, find("vertex")) {
-                (Some(ms), _) => (ms, D3D12_SHADER_VISIBILITY_MESH),
-                (None, Some(vs)) => (vs, D3D12_SHADER_VISIBILITY_VERTEX),
+                (Some(ms), _) => (ms, D3D12_SHADER_VISIBILITY_MESH, false),
+                (None, Some(vs)) => (vs, D3D12_SHADER_VISIBILITY_VERTEX, geometry.is_some()),
                 (None, None) => return refuse("no vertex or mesh shader", shaders),
             };
             let mut stages = vec![first];
-            stages.extend(find("pixel").map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL)));
+            stages.extend(find("pixel").map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
+            stages.extend(geometry.map(|gs| (gs, D3D12_SHADER_VISIBILITY_GEOMETRY, false)));
             stages
         };
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        for (s, _) in &stages {
-            s.translated()?;
+        for &(s, _, export) in &stages {
+            translated(s, export)?;
         }
         let host = host()?;
 
@@ -474,14 +493,15 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        for &(shader, visibility) in &stages {
-            let t = &shader.translated()?.host;
+        for &(shader, visibility, export) in &stages {
+            let t = &translated(shader, export)?.host;
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
+                export,
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {
@@ -599,8 +619,15 @@ impl HostPipeline {
                 return None;
             }
         };
+        // The code of stage `i` in the order compute or vertex or mesh,
+        // pixel; [`GEOMETRY`] for the geometry stage.
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
+            let stage = match i {
+                GEOMETRY => stages.iter().find(|s| s.1 == D3D12_SHADER_VISIBILITY_GEOMETRY),
+                0 => stages.first(),
+                _ => stages.iter().find(|s| s.1 == D3D12_SHADER_VISIBILITY_PIXEL),
+            };
+            stage.and_then(|&(s, _, export)| translated(s, export)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
@@ -705,8 +732,11 @@ impl HostPipeline {
         // shader made. Without it (refused here or by the host) the draws
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
+        if g.topology.0 == RECTANGLES && geometry.is_some() {
+            return refuse("a rectangle list drawn with a geometry stage", shaders);
+        }
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
+            let ps = stages.get(1).and_then(|(s, _, _)| s.translated());
             let vs = &stages[0].0.translated()?.host.dxil;
             match victory_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
@@ -718,12 +748,13 @@ impl HostPipeline {
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
             VS: code(0),
             PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
-                D3D12_SHADER_BYTECODE {
+            GS: match &rect_gs {
+                Some(gs) => D3D12_SHADER_BYTECODE {
                     pShaderBytecode: gs.as_ptr().cast(),
                     BytecodeLength: gs.len(),
-                }
-            }),
+                },
+                None => code(GEOMETRY),
+            },
             BlendState: host_blend(&g.blend, &g.targets),
             SampleMask: g.sample_mask,
             RasterizerState: g.rasterizer,
@@ -752,6 +783,12 @@ impl HostPipeline {
                 "graphics rectangles",
                 &root_blob,
                 &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
+                &state,
+            ),
+            None if geometry.is_some() => super::library::name(
+                "graphics geometry",
+                &root_blob,
+                &[&code_bytes(&code(0)), &code_bytes(&code(1)), &code_bytes(&code(GEOMETRY))],
                 &state,
             ),
             None => super::library::name(

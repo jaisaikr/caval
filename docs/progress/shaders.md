@@ -36,7 +36,7 @@ for every emitted program, validated or not.
 | Id | What | Count | Effect | State |
 |---|---|---|---|---|
 | S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, GPU particles, decal trails, hair shadows, clipped effects | open; 20 translate with `VICTORY_WAVE_WIDE=1` (below) |
-| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; all three programs translate offline (steps 1-3 of 4); the runtime does not build their pipelines yet |
+| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | None today: the title never creates these pipelines (2026-11-27, Series S and Series X runs), so the earlier guess that this darkens interiors is wrong | parked; all four steps done, the runtime path not exercised in game (below) |
 | S3 | `shadowmask:CS_TraceShadowRays_*`: `a descriptor read only as data` | 5 | Ray-traced shadow mask missing | open |
 | S4 | Mesh programs whose outputs pass D3D12's 32 KiB limit; emitted anyway (`lower.rs:4626`) | 71 | Undefined on the host. Faces were missing on driver 617.14 and are drawn on 621.40 | works by luck |
 | S5 | Outputs packed into one row with different interpolation modes | 45 | Validator refuses; driver takes them. Fire and foliage programs. Effect unknown | open |
@@ -114,8 +114,27 @@ Plan:
    the three vertices' positions and texture coordinates loaded by vertex as the code
    reads them, the face normal and dominant axis computed, three emits each storing that
    vertex's 20 dwords as the five output rows, one cut.
-4. [ ] Pipelines: the title's VS/GS/PS pipeline made with the Es, the Gs and its pixel
-   shader; check the voxelization in a capture.
+4. [x] Pipelines (2026-11-27, not exercised in game). A title pipeline with a geometry
+   stage got no host pipeline (`only vertex, mesh, pixel and compute stages are
+   translated`). Now `HostPipeline::new` builds it: the vertex stage from the `VS_`
+   container's Es (`emit::translate_stage(.., HwStage::Es)`, cached under its own key,
+   `Shader::translated_export`), the geometry stage from the Gs (`emit::translate` picks
+   Gs programs too), the title's pixel shader; a geometry-visible user-data parameter;
+   a library name of its own. Rectangle lists with a geometry stage, and geometry with
+   mesh shaders, are refused with a reason. The pixel shaders link exactly: the 289
+   `PS_VoxelizeVisiblity` with `TEXCOORD2` match the 190 five-row Gs register for
+   register, the 5 without it the 5 four-row Gs.
+
+   **The title never uses them.** Three runs on 2026-11-27 (an interior, capture 9;
+   pipeline creation traced under `--console series-s`; the same under `series-x`):
+   84,000+ pipelines created in each, none with a geometry stage, and none uses any of
+   the 195 `VS_VoxelizeGeneric`, 195 `GS_VoxelizeGeneric` or 294 `PS_VoxelizeVisiblity`
+   containers (matched by container hash). Every container-based creation path is
+   traced (`pipeline::hand_out`); the native methods' programs are none of these
+   containers (`docs/native-pipelines.md`). So the pass is off before any pipeline is
+   made, in both profiles: by a title setting, or by something the runtime reports that
+   steers the title to another lighting path (not known). Captures cannot show it
+   either way: the recorder sees host work only.
 
 ### S1: the 26 compute shaders (A1, 2026-11-26)
 

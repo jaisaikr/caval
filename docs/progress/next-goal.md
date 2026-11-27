@@ -67,6 +67,9 @@ then what still looks wrong.
       refused; watch normal runs for device loss (the upstream journal names a TDR risk of
       this form; `VICTORY_WAVE_WIDE=0` turns it off). *(S1)*
 - [ ] B2. The 195 `GS_VoxelizeGeneric` geometry programs (lighting voxelization). *(S2)*
+      Parked 2026-11-27: they translate and the runtime builds their pipelines, but the
+      title never creates those pipelines (Series S and Series X runs). Why the title
+      leaves the pass out is open; not needed unless it turns out to matter.
 - [ ] B3. The 5 `CS_TraceShadowRays` programs. *(S3)*
 - [ ] B4. The 71 character mesh programs over D3D12's 32 KiB output limit: make them
       fit, so they do not depend on what a driver tolerates. *(S4)*
