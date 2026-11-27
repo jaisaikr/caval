@@ -3,6 +3,30 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-27 (V9, V10: indoor colours)
+
+**V10 fixed: reflections of the sky indoors.** With ray tracing off every reflection ray
+misses and the denoiser (`sr_denoising`) carries the sky probe's light onto floors,
+counters, tables and glass. Traced in capture-9 with `replay --pixel`. The stand-in for
+the indirect light (`ambient.rs`) now also bounds reflected light by 1.5x the light
+around (its gathered points), after the opaque and glass denoiser programs, which run
+indirect (the hook was added to `execute_indirect`). Floors are right in game.
+
+**V9 narrowed: textures, not the stand-in or the translation.** Still pink with
+`VICTORY_AMBIENT=0`. The pink is in the translucent materials' gather
+(`CS_FinalGather_1_1_1_0`); its translation was checked piece by piece with a new switch,
+`VICTORY_CODE_PATCH=<offset>=<dword>,...` (diagnostics: overwrites code dwords, so a
+replay with `--shaders` stores any register as the output; part of the shader cache key).
+**Corrected the same day**: an earlier version of this entry said the textures picked
+by index stop loading at ~180 MB. That was the menu's count. In the world the queue
+uploads 14 GB and more and then churns at the card's line (18.9 of 23 GB; 8,000 to 12,000
+slots waiting, 93 GB uploaded in 13 minutes); `VICTORY_TEXTURE_BUDGET_MB=1024` cut the
+textures to 1.3 GB, which made that run dark. The first suspect is now L1, the view
+heap's host share (views past slot 737,855 read null), then the churn (L6) and the
+dropped draws. Details in [visual-bugs.md](visual-bugs.md).
+
+**B2 step 4 parked**: the title creates no geometry-stage pipeline (see the handoff).
+
 ## 2026-11-27 (B2 step 3)
 
 **B2 step 3: the geometry programs translate.** All 195 `GS_VoxelizeGeneric` Gs emit as

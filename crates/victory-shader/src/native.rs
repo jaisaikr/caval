@@ -541,7 +541,26 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
         let blob = bytes(part, offset, size).ok_or(Malformed("XDAT entry out of bounds"))?;
         out.extend(programs(&unpack(blob)?)?);
     }
+    code_patch(&mut out);
     Ok(out)
+}
+
+/// `VICTORY_CODE_PATCH=<byte offset>=<dword>,...` (hexadecimal): overwrites
+/// dwords of the code of every program decoded, as the disassembly numbers
+/// them. For experiments only, with `VICTORY_TRANSLATE_ONLY` on one shader:
+/// what a value is at some point, stored in place of the program's output.
+fn code_patch(programs: &mut [NativeProgram]) {
+    let Ok(set) = std::env::var("VICTORY_CODE_PATCH") else {
+        return;
+    };
+    let hex = |t: &str| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok();
+    for (at, dword) in set.split(',').filter_map(|p| p.split_once('=')).filter_map(|(a, d)| Some((hex(a)?, hex(d)?))) {
+        for p in programs.iter_mut() {
+            if let Some(to) = p.code.get_mut(at as usize..at as usize + 4) {
+                to.copy_from_slice(&dword.to_le_bytes());
+            }
+        }
+    }
 }
 
 /// The compute program of an `ACCC` part, which a container carries in place
