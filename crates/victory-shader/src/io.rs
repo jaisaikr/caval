@@ -253,6 +253,10 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
             }
             (loaded, &[][..], &[][..])
         }
+        // The GS half of a merged ES-GS wave: v0, v1 and v3 hold its
+        // vertices' offsets in the ES-to-GS ring, which only feed ring reads
+        // (`crate::gs`), v2 the primitive id.
+        (StageIo::Gs(_), HwStage::Gs) => (vec![(Reg::V(2), Input::PrimitiveId)], &[][..], &[][..]),
         // Compute: thread ids in v0-v2, group ids and the group info in the
         // SGPRs after the user data.
         (StageIo::Cs(cs), HwStage::Cs) => {

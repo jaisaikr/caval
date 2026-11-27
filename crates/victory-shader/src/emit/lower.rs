@@ -389,6 +389,9 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// A geometry program: its traced rings and stage data (`crate::gs`;
+    /// `None` also where they do not trace, which `run` refuses).
+    gs: Option<(crate::gs::Rings, crate::native::GeometryIo)>,
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -1419,6 +1422,19 @@ impl<'a> Lower<'a> {
         if let StageIo::Es { outputs, .. } = &x.native.io {
             s.ring_dwords = 4 * outputs.iter().map(|o| u32::from(o.row) + 1).max().unwrap_or(1);
         }
+        // A geometry program: one primitive an invocation; the vertices it
+        // emits are written to an item of its own (all of them, as the
+        // console's GS-to-VS ring item of a lane).
+        let gs = match &x.native.io {
+            StageIo::Gs(g) => {
+                s.geometry = Some(super::shader::Geometry {
+                    max_vertices: g.max_vertices,
+                });
+                s.ring_dwords = g.max_vertices * g.vertex_dwords;
+                crate::gs::rings(p).ok().map(|r| (r, g.clone()))
+            }
+            _ => None,
+        };
         if let StageIo::Cs(cs) = x.native.io {
             s.threads = Some(cs.threads);
             s.lds_dwords = cs.lds_bytes() / 4;
@@ -1723,7 +1739,7 @@ impl<'a> Lower<'a> {
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
-                HwStage::Ps | HwStage::Vs | HwStage::Es => MaskData::Host,
+                HwStage::Ps | HwStage::Vs | HwStage::Es | HwStage::Gs => MaskData::Host,
                 _ => MaskData::None,
             },
             mask_ok: false,
@@ -1747,6 +1763,7 @@ impl<'a> Lower<'a> {
             code_table: None,
             counters: HashMap::new(),
             abort: None,
+            gs,
         }
     }
 
@@ -2335,6 +2352,9 @@ impl<'a> Lower<'a> {
 
     fn run(mut self, counted: bool) -> Result<Lowered, Stop> {
         let p = self.x.p;
+        if let StageIo::Gs(g) = &self.x.native.io {
+            self.check_gs(g).map_err(Stop::Fail)?;
+        }
         if counted {
             // Before anything else, so that wave counts, reads of the first
             // lane and stores know only the lanes that run.
@@ -2556,6 +2576,11 @@ impl<'a> Lower<'a> {
                 };
             }
             Input::Barycentric { kind, index } => return self.barycentric(kind, index),
+            // A geometry shader's primitive is the console's.
+            Input::PrimitiveId if self.s.geometry.is_some() => {
+                let (entry, i32) = (self.s.entry, self.s.t.i32);
+                return Val::I32(self.s.op(entry, "primitiveID.i32", Attr::ReadNone, i32, 108, &[]));
+            }
             Input::PrimitiveId => return Val::Missing("the primitive id"),
             // The console code tests it against 0 (`v_cmp_ne_u32`), as the
             // host's value can be.
@@ -5006,6 +5031,9 @@ impl<'a> Lower<'a> {
             self.write(inst, Reg::V(reg), r, guard);
             return Ok(());
         }
+        if self.gs.is_some() {
+            return self.gs_ring(inst, b, i, guard);
+        }
         let ring = self.s.ring_dwords;
         if ring > 0 && !name.starts_with("ds_write") {
             return Err("an export stage's LDS access other than a ring write");
@@ -5340,6 +5368,7 @@ impl<'a> Lower<'a> {
             || name.contains("store")
             || name.contains("atomic")
             || name == "s_barrier"
+            || name == "s_sendmsg" && self.gs.is_some()
             || matches!(inst.fields, Fields::Ds { .. })
                 && !(name.starts_with("ds_read")
                     || name.starts_with("ds_swizzle")
@@ -5393,7 +5422,11 @@ impl<'a> Lower<'a> {
                     .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
                 Ok(())
             }
+            Fields::Sopp { .. } if name == "s_sendmsg" && self.gs.is_some() => self.gs_message(b, i),
             Fields::Sopp { .. } => Ok(()),
+            Fields::Smem { .. } if self.gs.as_ref().is_some_and(|g| g.0.base_loads.contains(&(b, i))) => {
+                Err("the GS-VS ring base, which the host does without")
+            }
             Fields::Smem { .. } => self.smem(inst, (b, i)),
             Fields::Valu(_) if name.starts_with("v_interp_") => self.interp(inst, (b, i)),
             Fields::Valu(_) => self.valu(inst, b, i),
@@ -12123,6 +12156,186 @@ impl<'a> Lower<'a> {
             let x = self.s.m.extract(c, r, k);
             let x = self.as_int(x);
             self.write(inst, Reg::V(reg + k as u8), x, guard);
+        }
+        Ok(())
+    }
+
+    /// A geometry program's rings and stage data agree with its signatures
+    /// (`crate::gs`): one item size, emits within the most vertices, and
+    /// outputs as the copy shader exports them (the position from row 0,
+    /// the other rows as the parameters it exports).
+    fn check_gs(&self, g: &crate::native::GeometryIo) -> Result<(), ShaderError> {
+        let fail = |what| ShaderError::Unsupported { offset: 0, what };
+        let Some((r, _)) = &self.gs else {
+            return Err(crate::gs::rings(self.x.p).err().unwrap_or(fail("untraced GS rings")));
+        };
+        if !r.writes.is_empty() && r.item_bytes != 4 * g.max_vertices * g.vertex_dwords {
+            return Err(fail("a GS-VS ring item that is not the stage data's"));
+        }
+        if r.emits.values().any(|&k| k >= g.max_vertices) {
+            return Err(fail("more GS emits than the stage data's most vertices"));
+        }
+        let mut rows: Vec<u32> = Vec::new();
+        for e in &self.s.outputs {
+            let row = e.row.ok_or(fail("a geometry output without a register"))?;
+            if row * 4 + u32::from(e.col + e.cols) > g.vertex_dwords {
+                return Err(fail("a geometry output past the GS-VS ring's vertex"));
+            }
+            match e.kind {
+                3 if row == 0 => {}
+                0 => rows.push(row),
+                _ => return Err(fail("a geometry output other than the position and generic rows")),
+            }
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let mut exported: Vec<u32> = g.outputs.iter().map(|o| u32::from(o.row)).collect();
+        exported.sort_unstable();
+        exported.dedup();
+        if rows != exported || !self.s.outputs.iter().any(|e| e.kind == 3) {
+            return Err(fail("geometry outputs that are not what the copy shader exports"));
+        }
+        if self.s.inputs.iter().any(|e| e.row.is_none() || e.half || !matches!(e.comp, 4 | 5 | 9)) {
+            return Err(fail("a geometry input that is not a 32-bit register"));
+        }
+        Ok(())
+    }
+
+    /// A geometry program's ring access (`crate::gs`): a read of a triangle
+    /// vertex's item loads the input element at its row and channel; a
+    /// write goes to the invocation's own item of the vertices it emits.
+    fn gs_ring(&mut self, inst: &Inst, b: usize, i: usize, guard: Option<V>) -> Result<(), Why> {
+        let Fields::Ds {
+            dst,
+            data,
+            offset0,
+            offset1,
+            ..
+        } = &inst.fields
+        else {
+            unreachable!()
+        };
+        let name = inst.name();
+        let (rings, g) = self.gs.as_ref().expect("a geometry program");
+        let read = rings.reads.get(&(b, i)).copied();
+        let emitted = rings.writes.get(&(b, i)).copied();
+        let vertex_dwords = g.vertex_dwords;
+        // (byte offset, dwords) per element, as `ds` takes them.
+        let width = match name.rsplit('_').next() {
+            Some("b64") => 2,
+            Some("b96") => 3,
+            Some("b128") => 4,
+            _ => 1,
+        };
+        let elements: Vec<(u32, u32)> = if name.starts_with("ds_read2") || name.starts_with("ds_write2") {
+            let scale = 4 * width * if name.contains("st64") { 64 } else { 1 };
+            vec![(u32::from(*offset0) * scale, width), (u32::from(*offset1) * scale, width)]
+        } else {
+            vec![(u32::from(*offset0) | u32::from(*offset1) << 8, width)]
+        };
+        if elements.iter().any(|e| e.0 % 4 != 0) {
+            return Err("a ring access off a dword");
+        }
+        if let Some(vertex) = read {
+            let reg = match dst {
+                Some(Operand::Vector { reg, .. }) => *reg,
+                _ => return Err("an LDS read result"),
+            };
+            let mut n = 0;
+            for (off, w) in elements {
+                for k in 0..w {
+                    let d = off / 4 + k;
+                    let (row, col) = (d / 4, (d % 4) as u8);
+                    let id = self
+                        .s
+                        .inputs
+                        .iter()
+                        .position(|e| e.row == Some(row) && (e.col..e.col + e.cols).contains(&col))
+                        .ok_or("a ring read of a dword the export stage does not output")?;
+                    let (first, float) = (self.s.inputs[id].col, self.s.inputs[id].comp == 9);
+                    self.s.inputs[id].usage |= 1 << (col - first);
+                    let (suffix, ty) = if float { (".f32", self.s.t.f32) } else { (".i32", self.s.t.i32) };
+                    let args = [
+                        self.s.m.i32(id as u32),
+                        self.s.m.i32(0),
+                        self.s.m.i8(col - first),
+                        self.s.m.i32(u32::from(vertex)),
+                    ];
+                    let x = self.s.op(self.cur, &format!("loadInput{suffix}"), Attr::ReadNone, ty, 4, &args);
+                    let x = if float { self.as_int(x) } else { x };
+                    self.write(inst, Reg::V(reg + n), x, guard);
+                    n += 1;
+                }
+            }
+            return Ok(());
+        }
+        let Some(emitted) = emitted else {
+            return Err("an untraced ring access");
+        };
+        let mut stores = Vec::new();
+        for (e, (off, w)) in elements.into_iter().enumerate() {
+            let vals = self.vgprs(inst, data.get(e).ok_or("an LDS write")?, w as u8)?;
+            for (k, x) in vals.into_iter().enumerate() {
+                let d = off / 4 + k as u32;
+                if d >= self.s.ring_dwords {
+                    return Err("a ring write past the invocation's item");
+                }
+                if d / vertex_dwords < emitted {
+                    return Err("a ring write to a vertex already emitted");
+                }
+                stores.push((d, x));
+            }
+        }
+        let at = self.begin_guarded(guard);
+        let item = self.s.ring();
+        for (d, x) in stores {
+            let index = self.s.m.i32(d);
+            let p = self.s.m.element(self.cur, item, index);
+            self.s.m.store(self.cur, p, x);
+        }
+        self.end_guarded(at, &[]);
+        Ok(())
+    }
+
+    /// A geometry program's message (`crate::gs`): an emit stores the
+    /// vertex it sends from the invocation's item as the outputs (row r,
+    /// channel c from dword r * 4 + c of that vertex), a cut ends the strip.
+    fn gs_message(&mut self, b: usize, i: usize) -> Result<(), Why> {
+        let (rings, g) = self.gs.as_ref().expect("a geometry program");
+        let vertex = rings.emits.get(&(b, i)).copied();
+        let cut = rings.cuts.contains(&(b, i));
+        let vertex_dwords = g.vertex_dwords;
+        if vertex.is_none() && !cut {
+            return Ok(());
+        }
+        if self.x.st.guards[b][i].is_some() {
+            return Err("a GS emit or cut where not every lane runs");
+        }
+        let c = self.cur;
+        let stream = self.s.m.i8(0);
+        let void = self.s.t.void;
+        if let Some(k) = vertex {
+            let item = self.s.ring();
+            for id in 0..self.s.outputs.len() {
+                let (row, first, cols, float) = {
+                    let e = &self.s.outputs[id];
+                    (e.row.ok_or("a geometry output without a register")?, e.col, e.cols, e.comp == 9)
+                };
+                for col in 0..cols {
+                    let at = k * vertex_dwords + row * 4 + u32::from(first + col);
+                    let index = self.s.m.i32(at);
+                    let p = self.s.m.element(c, item, index);
+                    let x = self.s.m.load(c, p);
+                    let (suffix, x) = if float { (".f32", self.as_float(x)) } else { (".i32", x) };
+                    self.s.outputs[id].usage |= 1 << col;
+                    let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(col), x];
+                    self.s.op(c, &format!("storeOutput{suffix}"), Attr::NoUnwind, void, 5, &args);
+                }
+            }
+            self.s.op(c, "emitStream", Attr::NoUnwind, void, 97, &[stream]);
+        }
+        if cut {
+            self.s.op(c, "cutStream", Attr::NoUnwind, void, 98, &[stream]);
         }
         Ok(())
     }

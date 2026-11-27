@@ -208,6 +208,13 @@ pub fn track(
     lanes: Option<&Structured>,
 ) -> Result<Resources, ShaderError> {
     let t = Tracer::new(p, layout, stage, lanes)?;
+    // A geometry program's GS-VS ring base, loaded from a dword the driver
+    // keeps: it only feeds ring addresses, which the host does without
+    // (`crate::gs`). A program whose rings do not trace is refused here.
+    let ring_base = match stage {
+        HwStage::Gs => crate::gs::rings(p)?.base_loads,
+        _ => std::collections::HashSet::new(),
+    };
     let mut out = Resources {
         params: p
             .inputs
@@ -295,6 +302,7 @@ pub fn track(
                     descriptor(rsrc, Role::Resource)?
                 }
                 Fields::Buffer { .. } => {}
+                Fields::Smem { .. } if ring_base.contains(&site) => {}
                 Fields::Smem { base, .. } if inst.name().starts_with("s_buffer_") => {
                     descriptor(base, Role::Resource)?;
                 }
