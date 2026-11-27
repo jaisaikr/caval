@@ -128,6 +128,26 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     }
 }
 
+/// The translation of a `VS_` container's export stage, the vertex half
+/// of a pipeline with a geometry stage (`translate_stage`), cached under
+/// a key of its own.
+pub(crate) fn export_shader(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| {
+        victory_shader::emit::translate_stage(c, victory_shader::HwStage::Es).map_err(|e| e.to_string())
+    };
+    match CACHE.get() {
+        Some(cache) => {
+            let key = *blake3::Hasher::new()
+                .update(&build())
+                .update(b"export stage")
+                .finalize()
+                .as_bytes();
+            cached(cache, &key, container, translate)
+        }
+        None => translate(container),
+    }
+}
+
 /// The cache entry's converter: the build and the container in, the
 /// encoded translation out. `ran` tells a miss from a hit.
 struct Translate<F> {

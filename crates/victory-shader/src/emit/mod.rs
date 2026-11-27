@@ -393,15 +393,26 @@ pub struct UserData {
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    match translate_plain(container) {
+    translate_picked(container, None)
+}
+
+/// [`translate`] of the container's program of the hardware stage `stage`:
+/// the export stage (`HwStage::Es`) of a `VS_` container whose pipeline has
+/// a geometry stage, in place of the plain vertex program `translate` picks.
+pub fn translate_stage(container: &[u8], stage: HwStage) -> Result<HostShader, ShaderError> {
+    translate_picked(container, Some(stage))
+}
+
+fn translate_picked(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
+    match translate_plain(container, stage) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
-            lower::with_first_half_pairs(|| translate_plain(container))
+            lower::with_first_half_pairs(|| translate_plain(container, stage))
         }
         other => other,
     }
 }
 
-fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
+fn translate_plain(container: &[u8], stage: Option<HwStage>) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
@@ -409,15 +420,19 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
     let native = crate::native_programs(dxil.data)?
         .into_iter()
-        .find(|p| {
-            matches!(
+        .find(|p| match stage {
+            Some(s) => p.stage == s,
+            None => matches!(
                 p.stage,
-                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms
-            )
+                HwStage::Vs | HwStage::Ps | HwStage::Cs | HwStage::Ms | HwStage::Gs
+            ),
         })
         .ok_or(ShaderError::Unsupported {
             offset: 0,
-            what: "a container without a vertex, pixel, compute or mesh program",
+            what: match stage {
+                Some(_) => "a container without a program of the stage asked for",
+                None => "a container without a vertex, pixel, compute, mesh or geometry program",
+            },
         })?;
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
