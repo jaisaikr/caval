@@ -666,6 +666,53 @@ struct RetailPlane {
 #[cfg(windows)]
 const _: () = assert!(size_of::<RetailPlane>() == 72);
 
+/// Logs what the title passes for each present plane (at most two), the
+/// first time and whenever it changes: the resource's host format and the
+/// retail fields the display path does not use yet (the colour space and
+/// the option words). For colour problems that appear only on screen.
+#[cfg(windows)]
+fn note_planes(planes: u32, parameters: *const Plane) {
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    if parameters.is_null() || planes == 0 {
+        return;
+    }
+    let mut text = format!("planes={planes}");
+    for i in 0..planes.min(2) as usize {
+        let at = parameters.cast::<RetailPlane>().wrapping_add(i).cast::<u8>();
+        let mut bytes = [0u8; size_of::<RetailPlane>()];
+        // A caller with only the prefix for one plane: read that much.
+        let whole = crate::host::read_into(at, &mut bytes);
+        if !whole && !crate::host::read_into(at, &mut bytes[..size_of::<Plane>()]) {
+            text += &format!(" | plane {i}: unreadable");
+            continue;
+        }
+        // SAFETY: plain C layouts whose bytes were copied.
+        let plane = unsafe { bytes.as_ptr().cast::<Plane>().read_unaligned() };
+        let mut pointer = [0u8; size_of::<This>()];
+        let resource = (plane.count > 0
+            && !plane.resources.is_null()
+            && crate::host::read_into(plane.resources.cast(), &mut pointer))
+        .then(|| usize::from_ne_bytes(pointer) as This);
+        let format = resource
+            .and_then(crate::resource::host_resource)
+            // SAFETY: a live host resource.
+            .map(|r| unsafe { r.GetDesc() }.Format.0);
+        text += &format!(" | plane {i}: resource {resource:?} host format {format:?}");
+        if whole {
+            // SAFETY: as above.
+            let retail = unsafe { bytes.as_ptr().cast::<RetailPlane>().read_unaligned() };
+            text += &format!(" colour space {:#x} options {:x?}", retail.color_space, retail.options);
+        }
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    // (Resources change every frame as the title flips buffers; only the rest is compared.)
+    let key: String = text.split(" resource ").map(|p| p.split_once(" host").map_or(p, |x| x.1)).collect();
+    if last.as_deref() != Some(key.as_str()) {
+        tracing::info!("{text}: present planes");
+        *last = Some(key);
+    }
+}
+
 #[cfg(windows)]
 fn overlay_resource(parameters: *const Plane) -> Option<This> {
     // Read only the second prefix at the 72-byte retail PresentX stride. A
@@ -962,6 +1009,8 @@ extern "system" fn present(
             crate::capture::dump_targets(frame);
         }
     }
+    #[cfg(windows)]
+    note_planes(planes, plane_parameters);
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
         const COPY_SOURCE: u32 = 0x800;
