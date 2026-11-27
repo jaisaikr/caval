@@ -314,6 +314,24 @@ impl Host {
         Ok((root, pso))
     }
 
+    /// A graphics pipeline from a translated geometry program and a pixel
+    /// shader, behind a vertex shader that feeds the geometry shader's
+    /// inputs ([`stub_vs`]); user data of stage k is root parameter k.
+    pub fn geometry_pipeline(
+        &self,
+        gs: &HostShader,
+        ps: &HostShader,
+    ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
+        let vs = stub_vs(gs)?;
+        let root = self.root_signature_for(&[
+            (&vs, D3D12_SHADER_VISIBILITY_VERTEX),
+            (gs, D3D12_SHADER_VISIBILITY_GEOMETRY),
+            (ps, D3D12_SHADER_VISIBILITY_PIXEL),
+        ])?;
+        let pso = self.pipeline_with_gs(&root, &vs.dxil, Some(&gs.dxil), &ps.dxil)?;
+        Ok((root, pso))
+    }
+
     /// A graphics pipeline with the given root signature; vertex inputs
     /// packed in register order.
     pub fn pipeline_with(
@@ -521,7 +539,8 @@ impl Host {
     }
 }
 
-/// A vertex shader that feeds `ps`'s inputs (zeros) and a position.
+/// A vertex shader that feeds `ps`'s inputs (zeros) and a position (`ps`
+/// may also be a geometry shader).
 pub fn stub_vs(ps: &HostShader) -> Result<HostShader, String> {
     let inputs = sig(&ps.dxil, FourCC::ISG1)?;
     let mut outputs: Vec<SigElement> = inputs

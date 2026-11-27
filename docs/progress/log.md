@@ -3,6 +3,21 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-27 (B2 step 3)
+
+**B2 step 3: the geometry programs translate.** All 195 `GS_VoxelizeGeneric` Gs emit as
+`gs_6_6` geometry shaders, validate and get a pipeline (behind a stub vertex shader);
+the rest of the archive translates identically to a baseline built from `main` (195
+refusals became 195 emits, nothing else moved). The rings are traced first
+(`victory-shader/src/gs.rs`): ring reads must be a half of v0 or v1 times 4 bit for bit
+(vertex 0, 1, 2), ring writes `factor * lane + base` with the stage data's factor;
+anything else is refused with a reason. Reads become `loadInput` by vertex, row and
+channel; writes go to an item of the invocation's own; each emit stores its vertex as the
+outputs and `emitStream`s, the cut `cutStream`s. The driver dword at 0x44 (the old
+refusal) is proven to feed only ring addresses and left out. Checked by hand in one
+program's DXIL. The runtime does not build GS pipelines yet: step 4. Details in
+[shaders.md](shaders.md), S2.
+
 ## 2026-11-27 (B2 step 2)
 
 **CI fully green** with PR #10: the depth-bounds test now keeps the depth test on (always

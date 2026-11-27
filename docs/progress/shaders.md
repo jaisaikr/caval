@@ -26,7 +26,7 @@ that hold shaders, 26,599 containers, 26,177 programs after duplicates.
 | Vertex and pixel | 14,259 | 14,259 | 14,232 | 14,259 |
 | Mesh | 8,765 | 8,765 | 8,673 | 8,765 |
 | Compute | 2,763 | 2,732 | 2,732 | 2,732 |
-| Geometry (and their export stages) | 195 + 195 | 0 + 195 | 0 + 195 | 0 + 195 |
+| Geometry (and their export stages) | 195 + 195 | 195 + 195 | 195 + 195 | 195 + 195 |
 
 Not emitted: 231. Emitted but refused by the validator: 119. The driver built a pipeline
 for every emitted program, validated or not.
@@ -36,7 +36,7 @@ for every emitted program, validated or not.
 | Id | What | Count | Effect | State |
 |---|---|---|---|---|
 | S1 | Compute programs that need 64-lane waves; the card has 32 (`no wave32 lowering for this wave64 program`) | 26 offline; 6 met in live runs so far | Their dispatches are dropped: underwater light, GPU particles, decal trails, hair shadows, clipped effects | open; 20 translate with `VICTORY_WAVE_WIDE=1` (below) |
-| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; stage data decoded, export stages translate (steps 1-2 of 4) |
+| S2 | `GS_VoxelizeGeneric`: `an address in an SGPR that is no root parameter`. Really: no geometry-stage translation at all (below) | 195 | Lighting voxelization is not drawn (guess: part of why interiors are dark) | open; all three programs translate offline (steps 1-3 of 4); the runtime does not build their pipelines yet |
 | S3 | `shadowmask:CS_TraceShadowRays_*`: `a descriptor read only as data` | 5 | Ray-traced shadow mask missing | open |
 | S4 | Mesh programs whose outputs pass D3D12's 32 KiB limit; emitted anyway (`lower.rs:4626`) | 71 | Undefined on the host. Faces were missing on driver 617.14 and are drawn on 621.40 | works by luck |
 | S5 | Outputs packed into one row with different interpolation modes | 45 | Validator refuses; driver takes them. Fire and foliage programs. Effect unknown | open |
@@ -80,9 +80,40 @@ Plan:
    both halves (`native::merged_exec_writes`): on the host every lane runs. System VGPRs
    are the vertex program's moved by the GS's five (vertex id v5, instance id v8). All 195
    emit, validate and get a pipeline; the rest of the archive is unchanged.
-3. [ ] Translate the Gs as a `gs_6_6` geometry shader (the emitter `rect.rs` uses
-   exists): ring reads become `loadInput` by vertex and row, ring writes plus each emit
-   become `storeOutput` plus `emitStream`; the ring base load drops out.
+3. [x] Translate the Gs as a `gs_6_6` geometry shader (2026-11-27). The rings are traced
+   in `victory-shader/src/gs.rs` before resources and lowering, and any ring address
+   that does not trace is a refusal with its reason:
+   - **Reads.** Each `ds_read` address must be, bit for bit, a 16-bit half of an input
+     VGPR times 4: v0 bits 0-15 is vertex 0, v0 bits 16-31 vertex 1, v1 bits 0-15 vertex
+     2 (the code: `v_lshlrev_b32` by 2, `v_and_b32 0x3fffc`, the SDWA `WORD_1` select).
+     The immediate offset gives the dword d: row `d / 4`, channel `d % 4` of the input
+     signature (the `GS_` container's `ISG1`, which matches the Es's `OSG1` in all 13
+     groups). It becomes `loadInput(element, 0, column, vertex)`.
+   - **Writes.** Each `ds_write` address must be `v_mad_u32_u24(factor, lane, base)`:
+     lane from `v_mbcnt` of all ones, base in an SGPR, and the factor must be the stage
+     data's `4 * max_vertices * vertex_dwords` (240). The offset is the dword in the
+     invocation's item; writes go to an array of its own (`Shader::ring`). A write to a
+     vertex already emitted is refused.
+   - **Messages.** `GS_OP_EMIT` k stores vertex k (dwords `k * vertex_dwords + row * 4 +
+     channel`) as the outputs, then `emitStream`; `GS_OP_CUT` is `cutStream`; `GS_DONE`
+     is nothing. The vertex number must be the same on every path (no emit in a loop),
+     emits only where every lane runs, stream 0 only.
+   - **Outputs.** The position from row 0, the other `OSG1` rows exactly the rows the
+     copy shader exports (`GeometryIo::outputs`), all inside the vertex's dwords.
+   - **The ring base load** (`s_load_dword` at 0x44, user data 0-1): proven to feed only
+     the write addresses (every value it and the scalar code after it make is read only
+     by that code and the `v_mad`, whose result is read only as a `ds_write` address).
+     `resource::track` then skips it, and lowering never needs it.
+   - The host shader declares triangles in, a triangle strip out, `max_vertices` 3; v2 is
+     the primitive id (`primitiveID`), v0, v1 and v3 only feed ring reads.
+   - shortcut: the output topology (triangle strip) is not read from the stage data; the
+     195 emit three vertices and cut, so a triangle each.
+   All 195 emit, validate and get a pipeline (`translate --validate --pipelines`, a stub
+   VS in front of the GS: `Host::geometry_pipeline`); the rest of the archive translates
+   identically (a baseline built from `main`). Read in the DXIL of `0d98ad0e9193ac3d`:
+   the three vertices' positions and texture coordinates loaded by vertex as the code
+   reads them, the face normal and dominant axis computed, three emits each storing that
+   vertex's 20 dwords as the five output rows, one cut.
 4. [ ] Pipelines: the title's VS/GS/PS pipeline made with the Es, the Gs and its pixel
    shader; check the voxelization in a capture.
 

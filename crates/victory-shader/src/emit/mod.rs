@@ -940,6 +940,18 @@ fn emit_program(
             _ => 0,
         };
     }
+    // A geometry shader's inputs are the export stage's outputs, with the
+    // modes `rect.rs` gives them.
+    if native.stage == HwStage::Gs {
+        for e in &mut inputs {
+            e.interp = match (e.kind, e.comp) {
+                (3, _) => 4,
+                (0 | 6 | 7, 9) => 2,
+                (0, _) => 1,
+                _ => 0,
+            };
+        }
+    }
     // (DexNom/VIctory 5f4c3df4.)
     if matches!(native.stage, HwStage::Vs | HwStage::Es)
         && let Some(psv) = c.part(FourCC::PSV0)
