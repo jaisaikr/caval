@@ -17,10 +17,13 @@ indirect (the hook was added to `execute_indirect`). Floors are right in game.
 (`CS_FinalGather_1_1_1_0`); its translation was checked piece by piece with a new switch,
 `VICTORY_CODE_PATCH=<offset>=<dword>,...` (diagnostics: overwrites code dwords, so a
 replay with `--shaders` stores any register as the output; part of the shader cache key).
-The textures the title picks by index stop loading at ~180 MB: `resource::room` reports
-the card full for the whole run (19 GB in use, 3 GB kept for targets, a 90 % line);
-raising `VICTORY_TEXTURE_BUDGET_MB` loads them with wrong contents. Next: texture
-streaming. Details in [visual-bugs.md](visual-bugs.md).
+**Corrected the same day**: an earlier version of this entry said the textures picked
+by index stop loading at ~180 MB. That was the menu's count. In the world the queue
+uploads 14 GB and more and then churns at the card's line (18.9 of 23 GB; 8,000 to 12,000
+slots waiting, 93 GB uploaded in 13 minutes); `VICTORY_TEXTURE_BUDGET_MB=1024` cut the
+textures to 1.3 GB, which made that run dark. The first suspect is now L1, the view
+heap's host share (views past slot 737,855 read null), then the churn (L6) and the
+dropped draws. Details in [visual-bugs.md](visual-bugs.md).
 
 **B2 step 4 parked**: the title creates no geometry-stage pipeline (see the handoff).
 
