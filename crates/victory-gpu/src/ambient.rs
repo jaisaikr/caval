@@ -33,6 +33,12 @@
 //! The air of a room is lit by the same probes: without rays they hold the
 //! sky's light indoors too, a brown veil at sunset. `VICTORY_AMBIENT_AIR`
 //! bounds what the air scatters by a multiple of the light around.
+//!
+//! Reflections too: every reflection ray misses and takes the sky probe's
+//! light, so floors, counters and tables indoors reflect a sunny sky (a
+//! bluish-white sheen). `VICTORY_AMBIENT_GLINT` (default 1.5, 0: off) bounds
+//! what opaque surfaces reflect by a multiple of the light around
+//! ([`Role::Reflection`]).
 
 use std::sync::{Mutex, OnceLock};
 
@@ -51,7 +57,31 @@ pub(crate) enum Role {
     /// Adds the lamps' light to what the air scatters (the last program
     /// that writes that volume before it is summed up along the view).
     Air,
+    /// Writes the reflected light of opaque surfaces (`sr_denoising`): the
+    /// temporal resolve, the blur and the history after it.
+    Reflection,
 }
+
+/// The programs of the reflections' denoiser whose R9G9B9E5 images are
+/// bounded ([`Role::Reflection`]). Without rays every reflection ray misses
+/// and takes the sky probe's light, indoors too: capture 9, a wooden floor
+/// reflects (1.9, 5.2, 13.2) under a diffuse light of (0.12, 0.16, 0.25),
+/// a bluish-white sheen on floors, counters and tables (V2, V9). Names with
+/// the hash's underscore after them, so that `CS_BilateralBlurAndUpdateHistory`
+/// and `CS_BilateralBlurTilingClear` are not taken.
+///
+/// Glass too (the `_Alpha` programs): in capture 9 a glass tabletop takes
+/// (1.4, 3.3, 6.7) of the sky over its own 0.008.
+const REFLECTION: [&[u8]; 8] = [
+    b"CS_TemporalResolve1_Opaque",
+    b"CS_TemporalResolve2_Opaque",
+    b"CS_TemporalResolveOpaque",
+    b"CS_BilateralBlur_",
+    b"CS_UpdateHistory_",
+    b"CS_TemporalResolve1_Alpha",
+    b"CS_TemporalResolveAlpha",
+    b"CS_UpscaleAlpha",
+];
 
 /// The program's part in this, by its name in the container.
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
@@ -62,6 +92,8 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume") {
         Some(Role::Air)
+    } else if REFLECTION.iter().any(|n| has(n)) {
+        Some(Role::Reflection)
     } else {
         None
     }
@@ -110,6 +142,21 @@ fn air() -> f32 {
         let set = std::env::var("VICTORY_AMBIENT_AIR").unwrap_or_default();
         set.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0)
     })
+}
+
+/// The most light opaque surfaces reflect, as a multiple of the light
+/// around (`VICTORY_AMBIENT_GLINT=<multiple>`; unset: 1.5; 0: what the
+/// title has).
+fn glint() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| parse_glint(std::env::var("VICTORY_AMBIENT_GLINT").ok().as_deref()))
+}
+
+fn parse_glint(set: Option<&str>) -> f32 {
+    match set.map(str::trim) {
+        None | Some("") => 1.5,
+        Some(v) => v.parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0),
+    }
 }
 
 /// Strength and radius of the creases' shade.
@@ -248,7 +295,7 @@ void clear_air(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
+#if defined(RAISE) || defined(GLINT)
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
@@ -262,6 +309,39 @@ uint pack(float3 c) {
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }
+#endif
+
+#ifdef GLINT
+// Reflected light no brighter than a multiple of the light around: what
+// the surfaces near this point send out (the points the resolve's pass
+// gathered this frame). Only scaled down, in its own colour: nothing comes
+// out brighter, or of another colour, than the title's own value (taking
+// the room's colour instead turned the reflections' noise into orange
+// glitter on skin by a lamp, a guess not ruled out).
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void glint(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    float2 g = (float2(at.xy) + 0.5) / float2(width, height) * float2(PX, PY) - 0.5;
+    int2 g0 = int2(floor(g));
+    float2 f = g - float2(g0);
+    float3 around = 0;
+    for (int k = 0; k < 4; k++) {
+        int2 q = clamp(g0 + int2(k & 1, k >> 1), int2(0, 0), int2(PX, PY) - 1);
+        float w = (k & 1 ? f.x : 1 - f.x) * (k >> 1 ? f.y : 1 - f.y);
+        uint at0 = (q.y * PX + q.x) * 3;
+        around += w * float3(points[at0].w, points[at0 + 1].w, points[at0 + 2].w);
+    }
+    around = max(around, 0.0);
+    float cap = air * max(dot(around, LUMA), 1e-4);
+    float3 c = unpack(light[at.xy]);
+    float has = dot(c, LUMA);
+    if (!(has > cap)) return;
+    light[at.xy] = pack(c * (cap / has));
+}
+#endif
+
+#ifdef RAISE
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
@@ -344,6 +424,7 @@ struct Pass {
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
+    glint: ID3D12PipelineState,
     cells: ID3D12Resource,
     points: ID3D12Resource,
 }
@@ -375,6 +456,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
+    let glint = pipeline("GLINT", s!("glint"))?;
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -384,6 +466,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         gather,
         raise,
         air,
+        glint,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
     })
@@ -440,12 +523,18 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
-    static SAID: Mutex<u32> = Mutex::new(0);
+    // The light around is the points the resolve gathered, which the
+    // constant does not gather.
+    if role == Role::Reflection && (constant > 0.0 || glint() == 0.0) {
+        return false;
+    }
+    // Once a role.
+    static SAID: Mutex<Vec<Role>> = Mutex::new(Vec::new());
     {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if *said < 4 {
-            *said += 1;
-            tracing::info!(?role, size = ?views.size, level, constant, "a stand-in for the indirect light");
+        if !said.contains(&role) {
+            said.push(role);
+            tracing::info!(?role, size = ?views.size, level, constant, glint = glint(), "a stand-in for the indirect light");
         }
     }
     list.keep(&pass.cells);
@@ -460,7 +549,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[7] = views.size[1];
     words[8] = 0.04f32.to_bits();
     words[9] = 4.0f32.to_bits();
-    words[10] = air().to_bits();
+    words[10] = if role == Role::Reflection { glint() } else { air() }.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -485,6 +574,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 KEPT.store(true, Ordering::Relaxed);
             }
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
+            Role::Reflection => run(&pass.glint, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1),
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
@@ -517,6 +607,24 @@ mod tests {
         assert_eq!(role(b"..CS_CacheScreenSpaceRadiance_eed2fc35.."), Some(Role::Radiance));
         assert_eq!(role(b"CS_AccumulateLocalLightInscatteringVolume_7e2f5eef"), Some(Role::Air));
         assert_eq!(role(b"CS_TemporalResolve"), None);
+        assert_eq!(role(b"..CS_BilateralBlur_e877ef6e_Wrapped.."), Some(Role::Reflection));
+        assert_eq!(role(b"..CS_UpdateHistory_e877ef6e_Wrapped.."), Some(Role::Reflection));
+        assert_eq!(role(b"CS_TemporalResolve2_Opaque_FrameStatistics_357e0818"), Some(Role::Reflection));
+        assert_eq!(role(b"CS_TemporalResolveOpaque2_6297ed0c"), Some(Role::Reflection));
+        assert_eq!(role(b"CS_BilateralBlurAndUpdateHistory_0"), None);
+        assert_eq!(role(b"CS_BilateralBlurTilingClear_0"), None);
+        assert_eq!(role(b"CS_TemporalResolve2_Water_0"), None);
+        assert_eq!(role(b"CS_TemporalResolve1_Alpha_68979fba"), Some(Role::Reflection));
+        assert_eq!(role(b"CS_TemporalResolveAlpha_894cc1c8"), Some(Role::Reflection));
+    }
+
+    #[test]
+    fn glint_setting() {
+        assert_eq!(parse_glint(None), 1.5);
+        assert_eq!(parse_glint(Some("")), 1.5);
+        assert_eq!(parse_glint(Some("3")), 3.0);
+        assert_eq!(parse_glint(Some("0")), 0.0);
+        assert_eq!(parse_glint(Some("off")), 0.0);
     }
 
     /// The passes compile with the system's compiler and the host takes them.

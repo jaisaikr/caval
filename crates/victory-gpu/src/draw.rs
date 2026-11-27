@@ -3197,15 +3197,41 @@ impl State {
             let desc = unsafe { host.GetDesc() };
             Some((desc, heap.gpu_handle((start + offset * 4) / 32)))
         };
+        if role == Role::Reflection {
+            // Each R9G9B9E5 image it writes (as R32_UINT). The denoiser's
+            // programs bind an output at more than one place; bounding it
+            // again changes nothing (what is under the bound is left).
+            let (mut any, mut found) = (false, false);
+            for u in t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                let Some((of, image)) = entry(ResourceType::Uav, (u.slot, u.table_offset_dwords)) else {
+                    continue;
+                };
+                if of.Format.0 != 42 || of.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || of.Width < 64 {
+                    continue;
+                }
+                found = true;
+                any |= crate::ambient::after(list, role, &Views {
+                    image,
+                    depth: image,
+                    size: [of.Width as u32, of.Height],
+                    slices: 1,
+                });
+            }
+            if !found {
+                once!(?role, name = %p.name, "no bound on the reflections: no R9G9B9E5 image written");
+            }
+            return any;
+        }
         let at = match role {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,
             Role::Air => AIR,
+            Role::Reflection => unreachable!(),
         };
         let image = entry(ResourceType::Uav, at);
         let depth = match role {
             Role::Resolve => entry(ResourceType::Srv, DEPTH),
-            Role::Radiance | Role::Air => image,
+            Role::Radiance | Role::Air | Role::Reflection => image,
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
@@ -4377,6 +4403,14 @@ impl State {
         }
         if kind == DISPATCH {
             self.buffers_written();
+            // The reflections' denoiser runs indirect (`ambient::Role::Reflection`).
+            if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
+                && crate::ambient::on()
+                && self.ambient(list, p, role)
+            {
+                self.host_pipeline = 0;
+                self.host_roots[1] = 0;
+            }
         } else {
             self.drew(Some(p));
         }

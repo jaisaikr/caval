@@ -3,6 +3,27 @@
 Newest first. One entry per working session: what was done, what was learned, what
 changed in the tracking files.
 
+## 2026-11-27 (V9, V10: indoor colours)
+
+**V10 fixed: reflections of the sky indoors.** With ray tracing off every reflection ray
+misses and the denoiser (`sr_denoising`) carries the sky probe's light onto floors,
+counters, tables and glass. Traced in capture-9 with `replay --pixel`. The stand-in for
+the indirect light (`ambient.rs`) now also bounds reflected light by 1.5x the light
+around (its gathered points), after the opaque and glass denoiser programs, which run
+indirect (the hook was added to `execute_indirect`). Floors are right in game.
+
+**V9 narrowed: textures, not the stand-in or the translation.** Still pink with
+`VICTORY_AMBIENT=0`. The pink is in the translucent materials' gather
+(`CS_FinalGather_1_1_1_0`); its translation was checked piece by piece with a new switch,
+`VICTORY_CODE_PATCH=<offset>=<dword>,...` (diagnostics: overwrites code dwords, so a
+replay with `--shaders` stores any register as the output; part of the shader cache key).
+The textures the title picks by index stop loading at ~180 MB: `resource::room` reports
+the card full for the whole run (19 GB in use, 3 GB kept for targets, a 90 % line);
+raising `VICTORY_TEXTURE_BUDGET_MB` loads them with wrong contents. Next: texture
+streaming. Details in [visual-bugs.md](visual-bugs.md).
+
+**B2 step 4 parked**: the title creates no geometry-stage pipeline (see the handoff).
+
 ## 2026-11-27 (B2 step 3)
 
 **B2 step 3: the geometry programs translate.** All 195 `GS_VoxelizeGeneric` Gs emit as
