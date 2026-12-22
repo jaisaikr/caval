@@ -13,7 +13,7 @@ The launcher selects Series S and the RTX-tested residency settings. It builds i
 
 To build from this checkout, install the pinned Rust toolchain and the MSVC C++ build tools with a Windows SDK, then run `cargo build --release --locked -p victory`. The same launcher finds `target\release\victory.exe`. The sections below describe the upstream AMD fork and its separate launcher.
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
+A compatibility layer
 that runs an Xbox Series title natively on Windows from files the user supplies.
 This one is about **speed on AMD RDNA 3**: the world at 30 frames a second on
 one PC, without giving up the picture. It is not there yet.
